@@ -19,7 +19,7 @@
 
 <br/>
 
-[Live Demo](#quickstart-guide) • [Architecture](#system-architecture) • [Why Voyago Wins](#the-business-case-voyago-vs-legacy-platforms) • [Portals](#portal-ecosystem) • [API Docs](#api-endpoints-matrix) • [Author](#author--connect)
+[Live Demo](#quickstart-guide) • [Architecture](#system-architecture) • [Why Voyago Wins](#the-business-case-voyago-vs-legacy-platforms) • [Portals](#portal-ecosystem) • [API Docs](#api-endpoints-matrix) • [Authors](#authors--connect)
 
 </div>
 
@@ -311,15 +311,31 @@ Voyago/
 
 ---
 
-## 👨‍💻 Author & Connect
+## 👥 Authors & Connect
 
-**Sameer Mokhasi**  
-*Computer Science & AI Engineer | Full-Stack Builder*
-
-* **GitHub:** [@sameeermokhasi](https://github.com/sameeermokhasi)
-* **LinkedIn:** [Sameer Mokhasi](https://www.linkedin.com/in/sameermokhasi/)
-* **Portfolio:** [sameermokhasi.me](https://sameermokhasi.me)
-* **Email:** [sameermokhasi022@gmail.com](mailto:sameermokhasi022@gmail.com)
+<table align="center" width="100%">
+  <tr>
+    <td align="left" width="50%">
+      <h3>👨‍💻 Sameer Mokhasi</h3>
+      <p><b>Computer Science & AI Engineer | Full-Stack Builder</b></p>
+      <ul>
+        <li>🐙 <b>GitHub:</b> <a href="https://github.com/sameeermokhasi">github.com/sameeermokhasi</a></li>
+        <li>💼 <b>LinkedIn:</b> <a href="https://www.linkedin.com/in/sameermokhasi/">linkedin.com/in/sameermokhasi</a></li>
+        <li>🌐 <b>Portfolio:</b> <a href="https://saamfolio.netlify.app/#">saamfolio.netlify.app</a></li>
+        <li>✉️ <b>Email:</b> <a href="mailto:sameermokhasi022@gmail.com">sameermokhasi022@gmail.com</a></li>
+      </ul>
+    </td>
+    <td align="left" width="50%">
+      <h3>👩‍💻 Yashaswini S Mellikeri</h3>
+      <p><b>Computer Science | AI/ML Engineer</b></p>
+      <ul>
+        <li>🐙 <b>GitHub:</b> <a href="https://github.com/Yashaswini2114sm">github.com/Yashaswini2114sm</a></li>
+        <li>💼 <b>LinkedIn:</b> <a href="https://www.linkedin.com/in/yashaswinimellikeri/">linkedin.com/in/yashaswinimellikeri</a></li>
+        <li>✉️ <b>Email:</b> <a href="mailto:yashaswinimellikeri@gmail.com">yashaswinimellikeri@gmail.com</a></li>
+      </ul>
+    </td>
+  </tr>
+</table>
 
 ---
 
