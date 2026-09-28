@@ -53,3 +53,4 @@ extracted_zip_new/
 *.zip
 zip_log*.txt
 frontend/zip_log*.txt
+powershell.bat

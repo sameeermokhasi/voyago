@@ -285,32 +285,17 @@ async def get_available_rides(
         try:
             # Normalize driver type to string
             driver_type_str = str(driver_vehicle_type.value if hasattr(driver_vehicle_type, 'value') else driver_vehicle_type).lower()
-            
-            with open("rides_debug.log", "a") as f:
-                 f.write(f"Filtering for Driver Type: '{driver_type_str}'\n")
-
             filtered_rides = []
             for r in rides:
                 # Normalize ride type to string
                 ride_type_str = str(r.vehicle_type.value if hasattr(r.vehicle_type, 'value') else r.vehicle_type).lower()
-                
-                match = ride_type_str == driver_type_str
-                with open("rides_debug.log", "a") as f:
-                      f.write(f" - Ride {r.id}: Type='{ride_type_str}' Match={match}\n")
-
-                if match:
+                if ride_type_str == driver_type_str:
                     filtered_rides.append(r)
-                # else:
-                #     print(f" - Skipping Ride {r.id}: Type mismatch ({ride_type_str} != {driver_type_str})")
             
             rides = filtered_rides
             print(f"DEBUG: Filtered to {len(rides)} rides matching vehicle type '{driver_type_str}'")
-            
         except Exception as e:
             print(f"!!! Error in vehicle type filtering: {e}")
-            with open("rides_debug.log", "a") as f:
-                 f.write(f"ERROR filtering: {e}\n")
-            pass
 
     # 2. Filter by Location (City Match) - TOKEN BASED
     # Uses the shared helper function for robust matching
