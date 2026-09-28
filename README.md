@@ -2,9 +2,8 @@
 
 # 🚖 VOYAGO
 ### Next-Gen Full-Stack Mobility & Experiential Travel Ecosystem
-
-**"While Uber and Ola burn billions subsisting on bloated legacy architectures, surge-gouging commuters, and treating long-distance vacation travel as an afterthought, Voyago is an all-in-one, full-stack mobility ecosystem engineered for 10x capital efficiency, real-time driver safety AI, and zero-friction unit economics."**
-
+> **Uber and Ola really burn billions just to hit you with 3x surge and a driver who cancels anyway.**  
+> **Voyago is built different — unified city rides, AI vacation planning, and killer unit economics that actually scale without crying for VC funding.**
 <br/>
 
 [![FastAPI](https://img.shields.io/badge/FastAPI-005571?style=for-the-badge&logo=fastapi)](https://fastapi.tiangolo.com/)
