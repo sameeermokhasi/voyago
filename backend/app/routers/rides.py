@@ -1,13 +1,12 @@
 from fastapi import APIRouter, Depends, HTTPException, status, BackgroundTasks
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 from sqlalchemy import or_, and_
 from typing import List, Optional
 import math
-from datetime import datetime
+from datetime import datetime, timezone
 
 from app.database import get_db
-from app.database import get_db
-from app.models import User, Ride, DriverProfile, RideStatus, UserRole, Transaction
+from app.models import User, Ride, DriverProfile, RideStatus, UserRole, Transaction, WalletEntry
 from app.schemas import RideCreate, RideResponse, RideUpdate, RideRating, LocationUpdate
 from app.auth import get_current_active_user
 from app.websocket import manager
@@ -18,6 +17,14 @@ from app.routers.vacation_scheduler import schedule_next_ride
 router = APIRouter()
 
 from app.utils import calculate_fare, calculate_distance
+
+
+def _ride_query_with_relations(db: Session):
+    """Single-query eager load for RideResponse (avoids N+1 Supabase round-trips)."""
+    return db.query(Ride).options(
+        joinedload(Ride.rider).joinedload(User.driver_profile),
+        joinedload(Ride.driver).joinedload(User.driver_profile),
+    )
 
 def find_nearby_drivers(db: Session, pickup_lat: float, pickup_lng: float, max_distance_km: float = 50.0) -> List[User]:
     """Find drivers within specified distance of pickup location"""
@@ -274,7 +281,13 @@ async def get_available_rides(
     #      print(f"DEBUG: Filtering for vehicle_type={driver_vehicle_type}")
     #      query_filters.append(Ride.vehicle_type == driver_vehicle_type)
 
-    rides = db.query(Ride).filter(and_(*query_filters)).order_by(Ride.created_at.desc()).all()
+    rides = (
+        _ride_query_with_relations(db)
+        .filter(and_(*query_filters))
+        .order_by(Ride.created_at.desc())
+        .limit(50)
+        .all()
+    )
     print(f"DEBUG: Found {len(rides)} pending rides before manual filtering")
     
     # with open("rides_debug.log", "a") as f:
@@ -350,7 +363,7 @@ async def get_rides(
     status: Optional[str] = None
 ):
     """Get rides for current user"""
-    query = db.query(Ride)
+    query = _ride_query_with_relations(db)
     
     try:
         # Robust role check
@@ -359,8 +372,6 @@ async def get_rides(
             user_role = user_role.value
         else:
             user_role = str(user_role).lower()
-            
-        print(f"DEBUG: get_rides user_id={current_user.id} role={user_role}")
 
         if user_role == UserRole.RIDER.value:
             query = query.filter(Ride.rider_id == current_user.id)
@@ -376,19 +387,18 @@ async def get_rides(
                 )
             )
         elif user_role == UserRole.ADMIN.value or user_role == "admin":
-             # Admin sees all rides
-             pass
+            pass
             
         if status:
             query = query.filter(Ride.status == status)
         
-        rides = query.order_by(Ride.created_at.desc()).all()
+        rides = query.order_by(Ride.created_at.desc()).limit(50).all()
         return rides
     except Exception as e:
         import traceback
         print(f"ERROR in get_rides: {str(e)}")
         traceback.print_exc()
-        raise HTTPException(status_code=500, detail=f"Internal Server Error: {str(e)}")
+        raise HTTPException(status_code=500, detail="Failed to load rides")
 
 
 @router.get("/{ride_id}", response_model=RideResponse)
@@ -398,7 +408,7 @@ async def get_ride_by_id(
     db: Session = Depends(get_db)
 ):
     """Get single ride with strict object-level authorization (IDOR guard)."""
-    ride = db.query(Ride).filter(Ride.id == ride_id).first()
+    ride = _ride_query_with_relations(db).filter(Ride.id == ride_id).first()
     if not ride:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ride not found")
 
@@ -568,34 +578,48 @@ async def update_ride(
                 )
 
             ride.driver_id = current_user.id
-            ride.status = RideStatus.ACCEPTED.value
-            
-            # Send WebSocket notification to rider
+            ride.status = RideStatus.ACCEPTED
+            db.commit()
+
+            dp = current_user.driver_profile
+            vehicle_desc = (
+                " ".join(p for p in [dp.vehicle_color, dp.vehicle_model] if p)
+                + (f" ({dp.vehicle_plate})" if dp.vehicle_plate else "")
+                if dp
+                else "Assigned Vehicle"
+            ).strip() or "Assigned Vehicle"
+
+            # Notify rider AND tell other drivers to drop the taken card immediately
             try:
                 await manager.send_personal_message({
                     "type": "ride_accepted",
                     "ride_id": ride.id,
+                    "driver_id": current_user.id,
                     "driver_name": current_user.name,
-                    "vehicle": f"{current_user.driver_profile.vehicle_color} {current_user.driver_profile.vehicle_model} ({current_user.driver_profile.vehicle_plate})" if current_user.driver_profile else "Unknown Vehicle"
+                    "vehicle": vehicle_desc,
                 }, int(ride.rider_id))
+                await manager.broadcast({
+                    "type": "ride_taken",
+                    "ride_id": ride.id,
+                })
             except Exception as e:
                 print(f"Failed to send notification: {e}")
-                
+
         # Starting a ride
         elif new_status == "in_progress":
             if user_role != UserRole.DRIVER.value:
                 raise HTTPException(status_code=403, detail="Only drivers can start rides")
-                
+
             if ride.driver_id != current_user.id:
                 raise HTTPException(status_code=403, detail="Not the assigned driver")
-                
+
             if current_status_str != RideStatus.ACCEPTED.value:
                 raise HTTPException(status_code=400, detail=f"Ride must be accepted before starting (current status: {current_status_str})")
-                
-            ride.status = RideStatus.IN_PROGRESS.value
-            ride.start_time = datetime.now()
-            
-            # WebSocket notification
+
+            ride.status = RideStatus.IN_PROGRESS
+            ride.started_at = datetime.now(timezone.utc)
+            db.commit()
+
             try:
                 await manager.send_personal_message({
                     "type": "ride_started",
@@ -608,73 +632,74 @@ async def update_ride(
         elif new_status == "completed":
             if user_role != UserRole.DRIVER.value:
                 raise HTTPException(status_code=403, detail="Only drivers can complete rides")
-                
+
             if ride.driver_id != current_user.id:
                 raise HTTPException(status_code=403, detail="Not the assigned driver")
-                
+
             if current_status_str != RideStatus.IN_PROGRESS.value:
                 raise HTTPException(status_code=400, detail=f"Ride must be in progress before completing (current status: {current_status_str})")
-                
-            ride.status = RideStatus.COMPLETED.value
-            ride.end_time = datetime.now()
-            
-            # Process Payment (80/20 Split)
-            driver = db.query(User).filter(User.id == current_user.id).first()
+
+            ride.status = RideStatus.COMPLETED
+            ride.completed_at = datetime.now(timezone.utc)
+
+            # Process Payment (80/20 Split) with row locks + immutable ledger entries
+            driver = db.query(User).filter(User.id == current_user.id).with_for_update().first()
             if driver:
-                # Calculate Split
                 total_fare = float(ride.final_fare or ride.estimated_fare or 0)
-                driver_cut = total_fare * 0.80
-                platform_cut = total_fare * 0.20
-                
-                # Credit Driver (80%)
-                current_driver_balance = float(driver.wallet_balance or 0)
-                driver.wallet_balance = current_driver_balance + driver_cut
-                
-                # Create Driver Transaction
-                # Create Driver Transaction
-                driver_txn = Transaction(
+                driver_cut = round(total_fare * 0.80, 2)
+                platform_cut = round(total_fare * 0.20, 2)
+                rider_name = ride.rider.name if ride.rider else f"Rider #{ride.rider_id}"
+
+                new_driver_bal = round(float(driver.wallet_balance or 0) + driver_cut, 2)
+                driver.wallet_balance = new_driver_bal
+
+                if driver.driver_profile:
+                    driver.driver_profile.total_rides = int(driver.driver_profile.total_rides or 0) + 1
+
+                db.add(WalletEntry(
+                    user_id=driver.id,
+                    amount=driver_cut,
+                    balance_after=new_driver_bal,
+                    description=f"Ride #{ride.id} payout (80% of ₹{total_fare:.2f})",
+                    reference_type="ride",
+                    reference_id=f"ride_driver_{ride.id}",
+                ))
+                db.add(Transaction(
                     user_id=driver.id,
                     amount=driver_cut,
                     type="credit",
-                    description=f"Payment from {ride.rider.name}"
-                )
-                db.add(driver_txn)
-                
-                # Credit Admin/Platform (20%)
-                # Assuming Admin ID is 1. If not, just logging it for now.
-                admin_user = db.query(User).filter(User.role == UserRole.ADMIN).first()
+                    description=f"Payment from {rider_name} (Ride #{ride.id})"
+                ))
+
+                admin_user = db.query(User).filter(User.role == UserRole.ADMIN).with_for_update().first()
                 if admin_user:
-                    current_admin_balance = float(admin_user.wallet_balance or 0)
-                    admin_user.wallet_balance = current_admin_balance + platform_cut
-                    
-                    admin_txn = Transaction(
+                    new_admin_bal = round(float(admin_user.wallet_balance or 0) + platform_cut, 2)
+                    admin_user.wallet_balance = new_admin_bal
+                    db.add(WalletEntry(
+                        user_id=admin_user.id,
+                        amount=platform_cut,
+                        balance_after=new_admin_bal,
+                        description=f"Platform fee for ride #{ride.id} (20% of ₹{total_fare:.2f})",
+                        reference_type="ride",
+                        reference_id=f"ride_platform_{ride.id}",
+                    ))
+                    db.add(Transaction(
                         user_id=admin_user.id,
                         amount=platform_cut,
                         type="credit",
-                        description=f"Platform Fee for ride #{ride.id} (20% of ₹{total_fare})"
-                    )
-                    db.add(admin_txn)
-                else:
-                    print(f"WARNING: No Admin user found to credit platform fee of {platform_cut}")
-            
-            # Check if this is part of a vacation and schedule next ride if so
-            # DISABLED: Auto-scheduling is disabled to allow manual trigger via "Start Next Leg" button
-            # if ride.vacation_id:
-            #     try:
-            #         await schedule_next_ride(db, ride.vacation_id)
-            #     except Exception as e:
-            #         print(f"Failed to schedule next vacation ride: {e}")
-            
-            # WebSocket notification
+                        description=f"Platform Fee for ride #{ride.id} (20% of ₹{total_fare:.2f})"
+                    ))
+
+            db.commit()
             try:
                 await manager.send_personal_message({
                     "type": "ride_completed",
                     "ride_id": ride.id,
-                    "fare": ride.estimated_fare
+                    "fare": ride.final_fare or ride.estimated_fare
                 }, int(ride.rider_id))
             except Exception as e:
                 print(f"Failed to send notification: {e}")
+    else:
+        db.commit()
 
-    db.commit()
-    db.refresh(ride)
-    return ride
+    return _ride_query_with_relations(db).filter(Ride.id == ride.id).first()
