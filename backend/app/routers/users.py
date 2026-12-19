@@ -16,7 +16,7 @@ from app.websocket import manager
 router = APIRouter()
 
 @router.get("/me", response_model=DriverWithProfile)
-async def get_current_user_info(
+def get_current_user_info(
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db)
 ):
@@ -40,7 +40,7 @@ async def get_current_user_info(
     return current_user
 
 @router.get("/me/debug", response_model=UserResponse)
-async def get_current_user_debug(
+def get_current_user_debug(
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db)
 ):
@@ -69,7 +69,7 @@ async def get_current_user_debug(
     return current_user
 
 @router.get("/drivers", response_model=List[DriverWithProfile])
-async def get_drivers(
+def get_drivers(
     db: Session = Depends(get_db),
     available_only: bool = False
 ):
@@ -147,7 +147,7 @@ async def update_driver_location(
     return current_user
 
 @router.patch("/driver/availability", response_model=DriverWithProfile)
-async def toggle_driver_availability(
+def toggle_driver_availability(
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db)
 ):
@@ -210,7 +210,7 @@ async def toggle_driver_availability(
     return user_dict
 
 @router.get("/transactions", response_model=List[TransactionResponse])
-async def get_transactions(
+def get_transactions(
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db)
 ):
@@ -221,7 +221,7 @@ async def get_transactions(
     return transactions
 
 @router.put("/me/driver", response_model=DriverProfileResponse)
-async def update_driver_profile(
+def update_driver_profile(
     profile_update: DriverProfileUpdate,
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db)
@@ -261,7 +261,7 @@ async def update_driver_profile(
     return driver_profile
 
 @router.put("/me", response_model=UserResponse)
-async def update_user_profile(
+def update_user_profile(
     user_update: UserUpdate,
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db)
@@ -290,7 +290,7 @@ async def update_user_profile(
     return current_user
 
 @router.get("/payment-methods", response_model=List[PaymentMethodResponse])
-async def get_payment_methods(
+def get_payment_methods(
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db)
 ):
@@ -301,7 +301,7 @@ async def get_payment_methods(
     return methods
 
 @router.delete("/payment-methods/{method_id}", status_code=204)
-async def delete_payment_method(
+def delete_payment_method(
     method_id: int,
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db)

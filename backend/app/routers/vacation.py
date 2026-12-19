@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 from sqlalchemy import and_
 from typing import List
 import random
@@ -268,13 +268,13 @@ async def create_vacation(
     return new_vacation
 
 @router.get("/", response_model=List[VacationResponse])
-async def get_vacations(
+def get_vacations(
     status: str = None,
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db)
 ):
     """Get user's vacation bookings"""
-    query = db.query(Vacation)
+    query = db.query(Vacation).options(joinedload(Vacation.rides))
     
     if status:
         query = query.filter(Vacation.status == status)
@@ -303,17 +303,11 @@ async def get_vacations(
         # Regular users see their own bookings
         query = query.filter(Vacation.user_id == current_user.id)
     
-    vacations = query.order_by(Vacation.created_at.desc()).all()
-    print(f"DEBUG: Found {len(vacations)} vacations for user {current_user.email}")
-    for v in vacations:
-        try:
-            print(f"DEBUG: Vacation {v.id}: rides={len(v.rides)}, completed={v.completed_rides_count}, active={v.has_active_ride}")
-        except Exception as e:
-            print(f"ERROR processing vacation {v.id}: {e}")
+    vacations = query.order_by(Vacation.created_at.desc()).limit(50).all()
     return vacations
 
 @router.get("/available", response_model=List[VacationResponse])
-async def get_available_vacations(
+def get_available_vacations(
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db)
 ):
@@ -333,14 +327,14 @@ async def get_available_vacations(
             detail="Only drivers can view available vacation bookings"
         )
     
-    vacations = db.query(Vacation).filter(
+    vacations = db.query(Vacation).options(joinedload(Vacation.rides)).filter(
         Vacation.status == "pending"
-    ).order_by(Vacation.created_at.desc()).all()
+    ).order_by(Vacation.created_at.desc()).limit(50).all()
     
     return vacations
 
 @router.get("/{vacation_id}", response_model=VacationResponse)
-async def get_vacation(
+def get_vacation(
     vacation_id: int,
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db)

@@ -240,7 +240,7 @@ async def create_ride(
     return new_ride
 
 @router.get("/available", response_model=List[RideResponse])
-async def get_available_rides(
+def get_available_rides(
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db)
 ):
@@ -357,7 +357,7 @@ async def get_available_rides(
     return rides
 
 @router.get("/", response_model=List[RideResponse])
-async def get_rides(
+def get_rides(
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
     status: Optional[str] = None
@@ -402,7 +402,7 @@ async def get_rides(
 
 
 @router.get("/{ride_id}", response_model=RideResponse)
-async def get_ride_by_id(
+def get_ride_by_id(
     ride_id: int,
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db)
@@ -420,7 +420,7 @@ async def get_ride_by_id(
 
 
 @router.post("/{ride_id}/rate", response_model=RideResponse)
-async def rate_ride(
+def rate_ride(
     ride_id: int,
     rating_data: RideRating,
     current_user: User = Depends(get_current_active_user),
@@ -483,7 +483,7 @@ async def rate_ride(
         )
 
 @router.delete("/{ride_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def cancel_ride(
+def cancel_ride(
     ride_id: int,
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db)

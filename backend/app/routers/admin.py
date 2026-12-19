@@ -13,7 +13,7 @@ router = APIRouter()
 verify_admin = require_roles("admin")
 
 @router.get("/stats", response_model=AdminStats)
-async def get_admin_stats(
+def get_admin_stats(
     current_user: User = Depends(verify_admin),
     db: Session = Depends(get_db)
 ):
@@ -43,7 +43,7 @@ async def get_admin_stats(
     }
 
 @router.get("/users", response_model=List[UserResponse])
-async def get_all_users(
+def get_all_users(
     current_user: User = Depends(verify_admin),
     db: Session = Depends(get_db),
     role: str = None
@@ -58,7 +58,7 @@ async def get_all_users(
     return users
 
 @router.patch("/users/{user_id}/toggle-active")
-async def toggle_user_active(
+def toggle_user_active(
     user_id: int,
     current_user: User = Depends(verify_admin),
     db: Session = Depends(get_db)
@@ -82,7 +82,7 @@ async def toggle_user_active(
     }
 
 @router.delete("/users/{user_id}")
-async def delete_user(
+def delete_user(
     user_id: int,
     current_user: User = Depends(verify_admin),
     db: Session = Depends(get_db)

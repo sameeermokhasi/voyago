@@ -23,6 +23,7 @@ export default function RiderDashboard() {
   const [showSafetyAlert, setShowSafetyAlert] = useState(false) // NEW: Safety Alert State
   const [showMotionEase, setShowMotionEase] = useState(false) // NEW: Motion Ease State
   const alertAcknowledged = useRef(false) // Track if alert has been seen
+  const inFlightRef = useRef(false)
   const [error, setError] = useState(null)
   const { user, logout } = useAuthStore()
 
@@ -41,20 +42,14 @@ export default function RiderDashboard() {
 
   useEffect(() => {
     loadRides()
-    // Force reload after a short delay to handle potential race conditions after navigation
-    const timeout = setTimeout(loadRides, 500)
 
-    // Auto-refresh every 5 seconds for real-time updates
-    // Stop refreshing if chat is open to prevent UI resets/glitches
+    // Calm 15s fallback poll — WebSocket pushes live updates immediately
     const interval = setInterval(() => {
-      if (!activeChat) {
-        loadRides();
+      if (!activeChat && !document.hidden) {
+        loadRides()
       }
-    }, 5000)
-    return () => {
-      clearInterval(interval)
-      clearTimeout(timeout)
-    }
+    }, 15000)
+    return () => clearInterval(interval)
   }, [activeChat])
 
   // WebSocket listener for real-time updates
@@ -161,6 +156,8 @@ export default function RiderDashboard() {
   }, [])
 
   const loadRides = async () => {
+    if (inFlightRef.current) return
+    inFlightRef.current = true
     try {
       // Use Promise.allSettled to ensure one failure doesn't block the other
       const [ridesResult, vacationsResult] = await Promise.allSettled([
@@ -188,6 +185,7 @@ export default function RiderDashboard() {
     } catch (error) {
       console.error('Unexpected error loading data:', error)
     } finally {
+      inFlightRef.current = false
       setLoading(false)
     }
   }
@@ -514,7 +512,7 @@ export default function RiderDashboard() {
         <div className="card">
           <div className="flex items-center justify-between mb-6">
             <h2 className="text-2xl font-bold">My Rides</h2>
-            <span className="text-sm text-gray-500">Auto-updating every 5s</span>
+            <span className="text-sm text-gray-500">Live WS + 15s sync</span>
           </div>
 
           {loading ? (

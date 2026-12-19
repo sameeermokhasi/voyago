@@ -36,7 +36,7 @@ class TravelBuddyResponse(BaseModel):
 
 
 @router.post("/generate", response_model=TravelBuddyResponse, status_code=status.HTTP_200_OK)
-async def generate_travel_guide(
+def generate_travel_guide(
     request: TravelBuddyRequest,
     current_user: User = Depends(get_current_active_user),
 ):
@@ -70,7 +70,7 @@ async def generate_travel_guide(
 
 
 @router.get("/health")
-async def health_check():
+def health_check():
     return {
         "status": "operational",
         "agent": "The Travel Buddy Agent",

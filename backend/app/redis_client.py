@@ -138,6 +138,8 @@ def is_redis_available() -> bool:
                 decode_responses=True,
                 socket_connect_timeout=5,
                 socket_timeout=5,
+                health_check_interval=30,
+                retry_on_timeout=True,
             )
             client.ping()
             _redis_available = True
@@ -166,6 +168,8 @@ def get_kv():
                 decode_responses=True,
                 socket_connect_timeout=5,
                 socket_timeout=5,
+                health_check_interval=30,
+                retry_on_timeout=True,
             )
         return _sync_client
     return _mem_fallback

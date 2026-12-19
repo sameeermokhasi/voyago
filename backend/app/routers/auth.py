@@ -86,7 +86,7 @@ def _clear_lockout(kv, key: str):
 
 
 @router.post("/register", response_model=Token, status_code=status.HTTP_201_CREATED)
-async def register(user_data: UserCreate, db: Session = Depends(get_db)):
+def register(user_data: UserCreate, db: Session = Depends(get_db)):
     if user_data.role == UserRole.ADMIN:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -136,7 +136,7 @@ async def register(user_data: UserCreate, db: Session = Depends(get_db)):
 
 
 @router.post("/login", response_model=Token)
-async def login(
+def login(
     request: Request,
     form_data: OAuth2PasswordRequestForm = Depends(),
     db: Session = Depends(get_db),
@@ -171,7 +171,7 @@ async def login(
 
 
 @router.post("/refresh", response_model=Token)
-async def refresh_access_token(body: RefreshRequest, db: Session = Depends(get_db)):
+def refresh_access_token(body: RefreshRequest, db: Session = Depends(get_db)):
     old_hash = hash_refresh_token(body.refresh_token)
     rt = (
         db.query(RefreshToken)
@@ -209,7 +209,7 @@ async def refresh_access_token(body: RefreshRequest, db: Session = Depends(get_d
 
 
 @router.post("/logout", status_code=204)
-async def logout(
+def logout(
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
@@ -217,7 +217,7 @@ async def logout(
 
 
 @router.post("/driver/register", response_model=Token, status_code=status.HTTP_201_CREATED)
-async def register_driver(
+def register_driver(
     user_data: UserCreate,
     driver_data: DriverProfileCreate,
     db: Session = Depends(get_db),
@@ -376,7 +376,7 @@ def verify_otp(verify_data: OTPVerify, db: Session = Depends(get_db)):
 
 
 @router.post("/ws-ticket", response_model=WSTicketResponse)
-async def generate_ws_ticket(current_user: User = Depends(get_current_active_user)):
+def generate_ws_ticket(current_user: User = Depends(get_current_active_user)):
     """Single-use 60s ticket for WS handshake; never expose raw JWT in URL."""
     ticket = uuid.uuid4().hex
     store_ws_ticket(ticket, current_user.id, WS_TICKET_TTL)

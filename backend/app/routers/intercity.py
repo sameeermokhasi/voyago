@@ -35,13 +35,13 @@ def calculate_intercity_price(distance_km: float, vehicle_type: str, base_multip
 
 
 @router.get("/cities", response_model=List[CityResponse])
-async def get_cities(db: Session = Depends(get_db)):
+def get_cities(db: Session = Depends(get_db)):
     """Get all active cities"""
     cities = db.query(City).filter(City.is_active == True).all()
     return cities
 
 @router.post("/cities", response_model=CityResponse, status_code=status.HTTP_201_CREATED)
-async def create_city(
+def create_city(
     city_data: CityCreate,
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db)
@@ -68,7 +68,7 @@ async def create_city(
     return new_city
 
 @router.post("/rides", response_model=IntercityRideResponse, status_code=status.HTTP_201_CREATED)
-async def create_intercity_ride(
+def create_intercity_ride(
     ride_data: IntercityRideCreate,
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db)
@@ -127,7 +127,7 @@ async def create_intercity_ride(
     return new_ride
 
 @router.get("/rides", response_model=List[IntercityRideResponse])
-async def get_intercity_rides(
+def get_intercity_rides(
     status: str = None,
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db)
@@ -159,7 +159,7 @@ async def get_intercity_rides(
     return rides
 
 @router.get("/rides/available", response_model=List[IntercityRideResponse])
-async def get_available_intercity_rides(
+def get_available_intercity_rides(
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db)
 ):
@@ -177,7 +177,7 @@ async def get_available_intercity_rides(
     return rides
 
 @router.patch("/rides/{ride_id}/accept")
-async def accept_intercity_ride(
+def accept_intercity_ride(
     ride_id: int,
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db)
@@ -212,7 +212,7 @@ async def accept_intercity_ride(
     return {"message": "Intercity ride accepted successfully", "ride": ride}
 
 @router.patch("/rides/{ride_id}/reject")
-async def reject_intercity_ide(
+def reject_intercity_ide(
     ride_id: int,
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db)

@@ -125,7 +125,12 @@ app.add_middleware(
 
 @app.middleware("http")
 async def security_headers(request: Request, call_next):
+    import time
+    t0 = time.monotonic()
     response: Response = await call_next(request)
+    elapsed_ms = (time.monotonic() - t0) * 1000
+    if elapsed_ms > 2000:
+        print(f"--- SLOW REQUEST: {request.method} {request.url.path} {response.status_code} {elapsed_ms:.0f}ms ---", flush=True)
     response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains; preload"
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
@@ -162,6 +167,11 @@ for prefix, router in [
 
 app.include_router(referrals.router)
 app.include_router(travel_stream.router)
+
+
+@app.api_route("/", methods=["GET", "HEAD"])
+async def root():
+    return {"status": "ok", "service": "voyago-api"}
 
 
 @app.get("/health")
