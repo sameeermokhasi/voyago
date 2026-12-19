@@ -37,7 +37,7 @@ from app.websocket import manager
 
 limiter = Limiter(key_func=get_remote_address, storage_uri=get_limiter_storage_uri())
 
-ALLOWED_ORIGINS = [o.strip() for o in settings.allowed_origins.split(",") if o.strip()]
+ALLOWED_ORIGINS = [o.strip().rstrip("/") for o in settings.allowed_origins.split(",") if o.strip()]
 
 
 @asynccontextmanager

@@ -4,13 +4,17 @@ Unified KV / rate-limit / ticket store helper.
 - Local dev / tests (DEBUG=true): uses Redis if reachable, otherwise falls back
   to a thread-safe in-memory TTL store so local dev works without a Redis daemon.
 """
+import logging
 import threading
 import time
 from typing import Optional
+from urllib.parse import urlparse
 
 import redis as sync_redis
 
 from app.config import settings
+
+logger = logging.getLogger(__name__)
 
 
 class _MemoryKV:
@@ -102,22 +106,38 @@ _redis_available: Optional[bool] = None
 _lock = threading.Lock()
 
 
+def _safe_redis_target(url: str) -> str:
+    """Return scheme://host:port without ever exposing credentials."""
+    try:
+        parsed = urlparse(url)
+        return f"{parsed.scheme}://{parsed.hostname}:{parsed.port or 6379}"
+    except Exception:
+        return "<invalid-url>"
+
+
 def is_redis_available() -> bool:
     global _redis_available
     with _lock:
         if _redis_available is not None:
             return _redis_available
         try:
+            url = (settings.redis_url or "").strip()
             client = sync_redis.from_url(
-                settings.redis_url,
+                url,
                 decode_responses=True,
-                socket_connect_timeout=1,
-                socket_timeout=1,
+                socket_connect_timeout=5,
+                socket_timeout=5,
             )
             client.ping()
             _redis_available = True
-        except Exception:
+            logger.info("Redis connected at %s", _safe_redis_target(url))
+        except Exception as exc:
             _redis_available = False
+            print(
+                f"--- REDIS CHECK FAILED ({_safe_redis_target(settings.redis_url)}): "
+                f"{type(exc).__name__}: {exc} ---",
+                flush=True,
+            )
         return _redis_available
 
 
@@ -127,25 +147,31 @@ def get_kv():
     if is_redis_available():
         if _sync_client is None:
             _sync_client = sync_redis.from_url(
-                settings.redis_url,
+                (settings.redis_url or "").strip(),
                 decode_responses=True,
-                socket_connect_timeout=2,
-                socket_timeout=2,
+                socket_connect_timeout=5,
+                socket_timeout=5,
             )
         return _sync_client
 
     if settings.debug:
         return _mem_fallback
 
-    raise RuntimeError("Redis is required in production (DEBUG=false) but unreachable.")
+    raise RuntimeError(
+        f"Redis is required in production (DEBUG=false) but unreachable at "
+        f"{_safe_redis_target(settings.redis_url)}."
+    )
 
 
 def get_limiter_storage_uri() -> str:
     if is_redis_available():
-        return settings.redis_url
+        return (settings.redis_url or "").strip()
     if settings.debug:
         return "memory://"
-    raise RuntimeError("Redis is required for rate limiting in production.")
+    raise RuntimeError(
+        f"Redis is required for rate limiting in production "
+        f"(target: {_safe_redis_target(settings.redis_url)})."
+    )
 
 
 def store_ws_ticket(ticket: str, user_id: int, ttl_seconds: int = 60):
