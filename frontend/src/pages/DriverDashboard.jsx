@@ -391,275 +391,101 @@ export default function DriverDashboard() {
   const userRef = useRef(user);
   useEffect(() => { userRef.current = user; }, [user]);
 
-  // WebSocket connection for real-time ride requests
+  // WebSocket connection for real-time ride requests (ticket-based via websocketService)
   useEffect(() => {
-    let ws = null;
-    let reconnectAttempts = 0;
-    const maxReconnectAttempts = 10;
-    const reconnectInterval = 3000;
-    let reconnectTimeout = null;
+    const handleWsMessage = (data) => {
+      try {
+        if (!data || typeof data !== 'object') return;
+        console.log("=== WEBSOCKET MESSAGE RECEIVED ===", data);
+        if (data.type === 'new_ride_request') {
+          const currentUser = userRef.current;
+          if (currentUser?.driver_profile?.vehicle_type) {
+            const driverType = currentUser.driver_profile.vehicle_type.toLowerCase();
+            const rideType = (data.vehicle_type || 'economy').toLowerCase();
+            if (driverType !== rideType) return;
 
-    const connectWebSocket = () => {
-      // Clear any existing reconnect timeout
-      if (reconnectTimeout) {
-        clearTimeout(reconnectTimeout);
-        reconnectTimeout = null;
-      }
-
-      // Get auth token from the correct storage key
-      const storageKey = `auth-storage-driver`;
-      // Use sessionStorage instead of localStorage
-      let stored = sessionStorage.getItem(`${storageKey}-token`);
-      let token = null;
-
-      // Try multiple storage key patterns
-      if (!stored) {
-        stored = sessionStorage.getItem(`auth-storage-${user?.id}`);
-      }
-
-      if (!stored) {
-        stored = sessionStorage.getItem(`auth-storage`);
-      }
-
-      if (stored) {
-        try {
-          // If it's JSON, parse it
-          const parsed = JSON.parse(stored);
-          token = parsed.state?.token || parsed.token || stored;
-        } catch (e) {
-          // If it's not JSON, use it directly
-          token = stored;
-        }
-      }
-
-      // Fallback: try to get token from auth store
-      if (!token && useAuthStore.getState().token) {
-        token = useAuthStore.getState().token;
-      }
-
-      // If we still don't have a token, check if we can find it in the user object
-      if (!token && user?.token) {
-        token = user.token;
-      }
-
-      if (!token) {
-        console.error('No auth token found for WebSocket connection');
-        // Try to reconnect after a delay
-        if (reconnectAttempts < maxReconnectAttempts) {
-          reconnectAttempts++;
-          reconnectTimeout = setTimeout(() => {
-            console.log(`Attempting to reconnect... (${reconnectAttempts}/${maxReconnectAttempts})`);
-            connectWebSocket();
-          }, reconnectInterval);
-        } else {
-          console.error('Max reconnect attempts reached. Please refresh the page.');
-          // alert('Connection failed. Please refresh the page to receive ride requests.'); // Removed blocking alert
-        }
-        return;
-      }
-
-      const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const wsUrl = `${wsProtocol}//${window.location.hostname}:8000/ws/${token}`;
-      console.log('Connecting to WebSocket:', wsUrl);
-      ws = new WebSocket(wsUrl);
-
-      ws.onopen = () => {
-        console.log('Connected to WebSocket');
-        reconnectAttempts = 0; // Reset on successful connection
-        // Show a success message to the driver
-        console.log('WebSocket connection established. You will now receive ride requests.');
-      };
-
-      ws.onmessage = (event) => {
-        try {
-          const data = JSON.parse(event.data);
-          console.log("=== WEBSOCKET MESSAGE RECEIVED ===", data);
-          if (data.type === 'new_ride_request') {
-            const currentUser = userRef.current;
-            // VEHICLE TYPE CHECK
-            if (currentUser?.driver_profile?.vehicle_type) {
-              const driverType = currentUser.driver_profile.vehicle_type.toLowerCase();
-              const rideType = (data.vehicle_type || 'economy').toLowerCase();
-
-              if (driverType !== rideType) {
-                console.log(`Mismatch vehicle type: Ride is ${rideType}, Driver is ${driverType}. Ignoring.`);
-                return;
-              }
-
-              // LOCATION/CITY CHECK (Token-Based Filtering) - Matches Backend Logic
-              // Robust matching by checking if any significant part of the city name overlaps
-              if (currentUser?.driver_profile?.city) {
-                const driverCity = currentUser.driver_profile.city;
-                const pickupAddress = data.pickup_address || '';
-
-                // Helper to tokenize - Keep simple inside effect
-                const getTokens = (text) => {
-                  if (!text) return new Set();
-                  return new Set(
-                    text.toLowerCase()
-                      .split(/[\s,-]+/)
-                      .filter(w => w.length > 2) // Ignore short words
-                  );
-                };
-
-                const driverTokens = getTokens(driverCity);
-                const pickupTokens = getTokens(pickupAddress);
-
-                // Check for overlap
-                let hasOverlap = false;
-                for (let token of driverTokens) {
-                  if (pickupTokens.has(token)) {
-                    hasOverlap = true;
-                    break;
-                  }
-                }
-
-                if (!hasOverlap) {
-                  // console.log(`Mismatch location (Token): Ride is in '${pickupAddress}', Driver is in '${driverCity}'. Ignoring.`);
-                  return;
+            if (currentUser?.driver_profile?.city) {
+              const driverCity = currentUser.driver_profile.city;
+              const pickupAddress = data.pickup_address || '';
+              const getTokens = (text) => {
+                if (!text) return new Set();
+                return new Set(text.toLowerCase().split(/[\s,-]+/).filter(w => w.length > 2));
+              };
+              const driverTokens = getTokens(driverCity);
+              const pickupTokens = getTokens(pickupAddress);
+              let hasOverlap = false;
+              for (const tok of driverTokens) {
+                if (pickupTokens.has(tok)) {
+                  hasOverlap = true;
+                  break;
                 }
               }
+              if (!hasOverlap) return;
             }
-
-            console.log("Processing new ride request:", data);
-            // Add new ride to available rides
-            setLocalRides(prev => {
-              // Check if ride already exists
-              const exists = prev.some(ride => ride.id === data.ride_id);
-              if (!exists) {
-                console.log("Adding new ride to local rides list");
-                return [
-                  {
-                    id: data.ride_id,
-                    pickup_address: data.pickup_address,
-                    destination_address: data.destination_address,
-                    distance_km: data.distance_km,
-                    estimated_fare: data.estimated_fare,
-                    vehicle_type: data.vehicle_type
-                  },
-                  ...prev
-                ];
-              }
-              console.log("Ride already exists in local rides list");
-              return prev;
-            });
-
-            // Show notification
-            if (Notification.permission === 'granted') {
-              new Notification('New Ride Request', {
-                body: `New ride request from ${data.pickup_address} to ${data.destination_address}`,
-                icon: '/favicon.ico'
-              });
-            } else {
-              // Fallback alert if notifications are blocked
-              alert(`New ride request!\nFrom: ${data.pickup_address}\nTo: ${data.destination_address}\nFare: ₹${data.estimated_fare}`);
-            }
-          } else if (data.type === 'ride_taken') {
-            console.log("Ride taken by another driver:", data.ride_id);
-            setLocalRides(prev => prev.filter(ride => ride.id !== data.ride_id));
-            setVacationRides(prev => prev.filter(ride => ride.id !== data.ride_id));
-          } else if (data.type === 'new_vacation_request') {
-            console.log("Processing new vacation request:", data);
-            // Add new vacation to available rides
-            setVacationRides(prev => {
-              // Check if vacation already exists
-              const exists = prev.some(vacation => vacation.id === data.vacation_id);
-              if (!exists) {
-                console.log("Adding new vacation to vacation rides list");
-                return [
-                  {
-                    id: data.vacation_id,
-                    destination: data.destination,
-                    hotel_name: data.hotel_name,
-                    start_date: data.start_date,
-                    end_date: data.end_date,
-                    total_price: data.total_price,
-                    passengers: data.passengers
-                  },
-                  ...prev
-                ];
-              }
-              console.log("Vacation already exists in vacation rides list");
-              return prev;
-            });
-
-            // Show notification
-            if (Notification.permission === 'granted') {
-              new Notification('New Vacation Request', {
-                body: `New vacation request to ${data.destination}`,
-                icon: '/favicon.ico'
-              });
-            } else {
-              // Fallback alert if notifications are blocked
-              alert(`New vacation request!\nDestination: ${data.destination}\nPrice: ₹${data.total_price}`);
-            }
-          } else if (data.type === 'ride_status_update') {
-            console.log("Processing ride status update");
-            // Refresh rides when status updates
-            loadRides();
-          } else if (data.type === 'vacation_status_update') {
-            console.log("Processing vacation status update");
-            // Refresh vacations when status updates
-            loadRides();
-          } else {
-            // Handle any other message types by refreshing rides
-            console.log("Unknown message type, refreshing rides");
-            loadRides();
           }
-        } catch (error) {
-          console.error('Failed to parse WebSocket message:', error);
-          // Even if we can't parse the message, try to refresh rides
+
+          setLocalRides(prev => {
+            if (prev.some(ride => ride.id === data.ride_id)) return prev;
+            return [
+              {
+                id: data.ride_id,
+                pickup_address: data.pickup_address,
+                destination_address: data.destination_address,
+                distance_km: data.distance_km,
+                estimated_fare: data.estimated_fare,
+                vehicle_type: data.vehicle_type
+              },
+              ...prev
+            ];
+          });
+
+          if ('Notification' in window && Notification.permission === 'granted') {
+            new Notification('New Ride Request', {
+              body: `New ride request from ${data.pickup_address} to ${data.destination_address}`,
+              icon: '/favicon.ico'
+            });
+          }
+        } else if (data.type === 'ride_taken') {
+          setLocalRides(prev => prev.filter(ride => ride.id !== data.ride_id));
+          setVacationRides(prev => prev.filter(ride => ride.id !== data.ride_id));
+        } else if (data.type === 'new_vacation_request') {
+          setVacationRides(prev => {
+            if (prev.some(vacation => vacation.id === data.vacation_id)) return prev;
+            return [
+              {
+                id: data.vacation_id,
+                destination: data.destination,
+                hotel_name: data.hotel_name,
+                start_date: data.start_date,
+                end_date: data.end_date,
+                total_price: data.total_price,
+                passengers: data.passengers
+              },
+              ...prev
+            ];
+          });
+        } else if (
+          data.type === 'ride_status_update' ||
+          data.type === 'vacation_status_update'
+        ) {
           loadRides();
         }
-      };
-
-      ws.onerror = (error) => {
-        console.error('WebSocket error:', error);
-        // alert('Connection error. Attempting to reconnect...'); // Removed blocking alert
-      };
-
-      ws.onclose = () => {
-        console.log('WebSocket connection closed');
-        ws = null;
-        // Attempt to reconnect
-        if (reconnectAttempts < maxReconnectAttempts) {
-          reconnectAttempts++;
-          reconnectTimeout = setTimeout(() => {
-            console.log(`Attempting to reconnect... (${reconnectAttempts}/${maxReconnectAttempts})`);
-            connectWebSocket();
-          }, reconnectInterval);
-        } else {
-          console.error('Max reconnect attempts reached. Please refresh the page.');
-          // alert('Connection lost. Please refresh the page to receive ride requests.'); // Removed blocking alert
-        }
-      };
+      } catch (error) {
+        console.error('Failed to handle WebSocket message:', error);
+      }
     };
 
-    // Request notification permission
     if ('Notification' in window && Notification.permission === 'default') {
-      Notification.requestPermission().then(permission => {
-        if (permission === 'granted') {
-          console.log('Notification permission granted');
-        } else {
-          console.log('Notification permission denied');
-        }
-      });
+      Notification.requestPermission().catch(() => {});
     }
 
-    // Only connect WebSocket when user is logged in and online
     if (user && isOnline) {
-      // Connect to WebSocket
-      connectWebSocket();
+      websocketService.connect();
+      websocketService.addListener('message', handleWsMessage);
     }
 
     return () => {
-      // Cleanup function
-      if (reconnectTimeout) {
-        clearTimeout(reconnectTimeout);
-      }
-      if (ws) {
-        ws.close();
-      }
+      websocketService.removeListener('message', handleWsMessage);
     };
   }, [user?.id, isOnline]);
 

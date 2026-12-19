@@ -1,54 +1,95 @@
 services:
-  # 1. Pure PostgreSQL 16 Database
   postgres:
     image: postgres:16-alpine
     container_name: voyago_postgres
-    restart: always
+    restart: unless-stopped
+    user: postgres
     environment:
-      POSTGRES_USER: voyago_admin
-      POSTGRES_PASSWORD: voyago_secure_password_123
-      POSTGRES_DB: voyago_db
-    ports:
-      - "5432:5432"
+      POSTGRES_USER: ${DB_USER}
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+      POSTGRES_DB: ${DB_NAME}
+    expose: ["5432"]
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U voyago_admin -d voyago_db"]
-      interval: 5s
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER} -d ${DB_NAME}"]
+      interval: 10s
       timeout: 5s
       retries: 5
+    deploy:
+      resources:
+        limits:
+          memory: 512m
 
-  # 2. Python FastAPI Backend API
+  redis:
+    image: redis:7-alpine
+    container_name: voyago_redis
+    restart: unless-stopped
+    read_only: true
+    tmpfs: ["/tmp"]
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD}", "--maxmemory", "128mb", "--maxmemory-policy", "allkeys-lru"]
+    expose: ["6379"]
+    deploy:
+      resources:
+        limits:
+          memory: 192m
+
   backend:
     build:
       context: ./backend
       dockerfile: Dockerfile
     container_name: voyago_backend
-    restart: always
+    restart: unless-stopped
+    read_only: true
+    tmpfs: ["/tmp", "/app/logs"]
+    user: "1001:1001"
     environment:
-      - DATABASE_URL=postgresql://voyago_admin:voyago_secure_password_123@postgres:5432/voyago_db
-      - SECRET_KEY=voyago_super_jwt_secret_key_2026
-      - ALGORITHM=HS256
-      - ACCESS_TOKEN_EXPIRE_MINUTES=1440
-      - GROQ_API_KEY=${GROQ_API_KEY:-""}
-      - OPENAI_API_KEY=${OPENAI_API_KEY:-""}
-    ports:
-      - "8000:8000"
+      DATABASE_URL: postgresql://${DB_USER}:${DB_PASSWORD}@postgres:5432/${DB_NAME}
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379
+      SECRET_KEY: ${SECRET_KEY}
+      ALGORITHM: HS256
+      DEBUG: "false"
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS}
+      EMAIL_USERNAME: ${EMAIL_USERNAME:-}
+      EMAIL_PASSWORD: ${EMAIL_PASSWORD:-}
+      EMAIL_FROM: ${EMAIL_FROM:-noreply@voyago.in}
+      RAZORPAY_KEY_ID: ${RAZORPAY_KEY_ID:-}
+      RAZORPAY_KEY_SECRET: ${RAZORPAY_KEY_SECRET:-}
+      RAZORPAY_WEBHOOK_SECRET: ${RAZORPAY_WEBHOOK_SECRET:-}
+    expose: ["8000"]
     depends_on:
       postgres:
         condition: service_healthy
+      redis:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    deploy:
+      resources:
+        limits:
+          memory: 512m
 
-  # 3. React Production Frontend
   frontend:
     build:
       context: ./frontend
       dockerfile: Dockerfile
     container_name: voyago_frontend
-    restart: always
+    restart: unless-stopped
+    read_only: true
+    tmpfs: ["/var/cache/nginx", "/var/run", "/tmp"]
+    user: "101:101"
     ports:
-      - "80:80"
+      - "80:8080"
     depends_on:
       - backend
+    deploy:
+      resources:
+        limits:
+          memory: 128m
 
 volumes:
   postgres_data:
+    driver: local

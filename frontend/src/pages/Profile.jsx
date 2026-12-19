@@ -1,17 +1,16 @@
 import { useState, useEffect, useRef } from 'react';
 import { useAuthStore } from '../store/authStore';
 import { User, Mail, Phone, MapPin, CreditCard, Shield, Camera, Car } from 'lucide-react';
-import axios from 'axios';
+import api from '../lib/axios';
 
 export default function Profile() {
-    const { user, token, checkAuth } = useAuthStore();
+    const { user, checkAuth } = useAuthStore();
     const [isEditing, setIsEditing] = useState(false);
     const [formData, setFormData] = useState({
         name: '',
         email: '',
         phone: '',
         address: '',
-        aadhar_card_number: '', // For drivers
         license_number: '', // For drivers
         vehicle_type: 'economy', // For drivers
         vehicle_plate: '', // For drivers
@@ -27,7 +26,6 @@ export default function Profile() {
                 email: user.email || '',
                 phone: user.phone || '',
                 address: user.address || '',
-                aadhar_card_number: user.driver_profile?.aadhar_card_number || '',
                 license_number: user.driver_profile?.license_number || '',
                 vehicle_type: user.driver_profile?.vehicle_type || 'economy',
                 vehicle_plate: user.driver_profile?.vehicle_plate || '',
@@ -56,10 +54,8 @@ export default function Profile() {
             const base64String = reader.result;
             setLoading(true);
             try {
-                await axios.put('http://localhost:8000/api/users/me', {
+                await api.put('users/me', {
                     profile_picture: base64String
-                }, {
-                    headers: { Authorization: `Bearer ${token}` }
                 });
 
                 await checkAuth();
@@ -80,29 +76,22 @@ export default function Profile() {
         setMessage({ type: '', text: '' });
 
         try {
-            // Update basic user info
-            await axios.put('http://localhost:8000/api/users/me', {
+            await api.put('users/me', {
                 name: formData.name,
                 email: formData.email,
                 phone: formData.phone,
                 address: formData.address
-            }, {
-                headers: { Authorization: `Bearer ${token}` }
             });
 
-            // If driver, update driver profile
             if (isDriver) {
-                await axios.put('http://localhost:8000/api/users/me/driver', {
+                await api.put('users/me/driver', {
                     vehicle_type: formData.vehicle_type,
                     vehicle_plate: formData.vehicle_plate,
-                    aadhar_card_number: formData.aadhar_card_number,
                     city: formData.city
-                }, {
-                    headers: { Authorization: `Bearer ${token}` }
                 });
             }
 
-            await checkAuth(); // Refresh user data
+            await checkAuth();
             setMessage({ type: 'success', text: 'Profile updated successfully!' });
             setIsEditing(false);
         } catch (error) {
@@ -308,17 +297,14 @@ export default function Profile() {
                                                 </div>
 
                                                 <div>
-                                                    <label className="block text-sm font-medium text-gray-300 mb-2">AADHAR CARD NUMBER</label>
+                                                    <label className="block text-sm font-medium text-gray-300 mb-2">KYC VERIFICATION STATUS</label>
                                                     <div className="relative">
                                                         <Shield className="absolute left-3 top-3 w-5 h-5 text-gray-400" />
                                                         <input
                                                             type="text"
-                                                            name="aadhar_card_number"
-                                                            value={formData.aadhar_card_number}
-                                                            onChange={handleChange}
-                                                            disabled={!isEditing} // Allow adding if missing
-                                                            className="w-full pl-10 pr-4 py-2 border border-dark-600 rounded-lg focus:ring-2 focus:ring-primary-500 focus:border-primary-500 disabled:bg-dark-900 disabled:text-gray-500 bg-dark-800 text-white"
-                                                            placeholder="XXXX-XXXX-XXXX"
+                                                            value={(user.driver_profile?.kyc_status || 'pending').toUpperCase()}
+                                                            disabled={true}
+                                                            className="w-full pl-10 pr-4 py-2 border border-dark-600 rounded-lg bg-dark-900 text-gray-400 uppercase"
                                                         />
                                                     </div>
                                                 </div>

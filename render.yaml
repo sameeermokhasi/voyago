@@ -1,23 +1,38 @@
 services:
   - type: web
-    name: voyago-backend
+    name: voyagoweb
     env: python
     region: singapore
     plan: free
     rootDirectory: backend
-    buildCommand: pip install -r requirements.txt
-    startCommand: uvicorn main:app --host 0.0.0.0 --port 10000
+    buildCommand: pip install --no-cache-dir -r requirements.txt
+    startCommand: alembic upgrade head && uvicorn main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
     envVars:
-      - key: DATABASE_URL
-        value: sqlite:///./voyago.db
-        # For production Postgres, you would use:
-        # fromDatabase:
-        #   name: voyago-db
-        #   property: connectionString
       - key: PYTHON_VERSION
-        value: 3.10.0
-
-# If we were using Postgres (Recommended for persistent data):
-# databases:
-#   - name: voyago-db
-#     plan: free
+        value: 3.11.9
+      - key: DEBUG
+        value: "false"
+      - key: ALGORITHM
+        value: HS256
+      - key: ALLOWED_ORIGINS
+        value: https://voyago-six-phi.vercel.app
+      # Set these securely in Render Dashboard -> Environment (never commit secrets)
+      - key: DATABASE_URL
+        sync: false
+      - key: REDIS_URL
+        sync: false
+      - key: SECRET_KEY
+        generateValue: true
+      - key: EMAIL_USERNAME
+        sync: false
+      - key: EMAIL_PASSWORD
+        sync: false
+      - key: EMAIL_FROM
+        sync: false
+      - key: RAZORPAY_KEY_ID
+        sync: false
+      - key: RAZORPAY_KEY_SECRET
+        sync: false
+      - key: RAZORPAY_WEBHOOK_SECRET
+        sync: false

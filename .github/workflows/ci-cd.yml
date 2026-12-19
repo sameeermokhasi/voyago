@@ -1,0 +1,75 @@
+name: Voyago CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  backend-tests:
+    name: Backend Tests & SAST
+    runs-on: ubuntu-latest
+    env:
+      DATABASE_URL: sqlite:///:memory:
+      SECRET_KEY: ci_test_secret_key_not_for_production
+      REDIS_URL: redis://localhost:6379
+      ALLOWED_ORIGINS: https://voyago-six-phi.vercel.app
+      DEBUG: "true"
+      RAZORPAY_WEBHOOK_SECRET: ci_test_webhook_secret
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install backend deps
+        working-directory: backend
+        run: |
+          pip install -r requirements.txt
+          pip install pytest httpx bandit pip-audit
+
+      - name: Run pytest suite
+        working-directory: backend
+        env:
+          PYTHONPATH: .
+        run: pytest tests/ -v --tb=short
+
+      - name: Check Alembic migration chain
+        working-directory: backend
+        run: alembic history
+
+      - name: Run Bandit SAST (informational high/medium)
+        working-directory: backend
+        run: bandit -r app -ll -ii || true
+
+      - name: Run pip-audit (informational)
+        working-directory: backend
+        run: pip-audit -r requirements.txt || true
+
+  frontend-build:
+    name: Frontend Build & Audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install frontend deps
+        working-directory: frontend
+        run: npm ci --legacy-peer-deps
+
+      - name: Build production bundle
+        working-directory: frontend
+        run: npm run build
+
+      - name: Run npm audit (informational)
+        working-directory: frontend
+        run: npm audit --audit-level=high || true
+
+# Note: Free-tier deploys run automatically on push to main:
+# - Frontend: Vercel (https://voyago-six-phi.vercel.app)
+# - Backend:  Render (https://voyagoweb.onrender.com)

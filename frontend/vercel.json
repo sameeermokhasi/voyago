@@ -1,32 +1,43 @@
 {
+  "headers": [
+    {
+      "source": "/(.*)",
+      "headers": [
+        {
+          "key": "Strict-Transport-Security",
+          "value": "max-age=31536000; includeSubDomains; preload"
+        },
+        {
+          "key": "X-Content-Type-Options",
+          "value": "nosniff"
+        },
+        {
+          "key": "X-Frame-Options",
+          "value": "DENY"
+        },
+        {
+          "key": "Referrer-Policy",
+          "value": "strict-origin-when-cross-origin"
+        },
+        {
+          "key": "Permissions-Policy",
+          "value": "geolocation=(self), camera=(self)"
+        }
+      ]
+    }
+  ],
   "rewrites": [
     {
       "source": "/api/(.*)",
       "destination": "https://voyagoweb.onrender.com/api/$1"
     },
     {
-      "source": "/auth/(.*)",
-      "destination": "https://voyagoweb.onrender.com/auth/$1"
+      "source": "/ping",
+      "destination": "https://voyagoweb.onrender.com/ping"
     },
     {
-      "source": "/rides/(.*)",
-      "destination": "https://voyagoweb.onrender.com/rides/$1"
-    },
-    {
-      "source": "/users/(.*)",
-      "destination": "https://voyagoweb.onrender.com/users/$1"
-    },
-    {
-      "source": "/vacation/(.*)",
-      "destination": "https://voyagoweb.onrender.com/vacation/$1"
-    },
-    {
-      "source": "/scheduler/(.*)",
-      "destination": "https://voyagoweb.onrender.com/scheduler/$1"
-    },
-    {
-      "source": "/travel-buddy/(.*)",
-      "destination": "https://voyagoweb.onrender.com/travel-buddy/$1"
+      "source": "/health",
+      "destination": "https://voyagoweb.onrender.com/health"
     },
     {
       "source": "/(.*)",

@@ -1,313 +1,383 @@
-from datetime import datetime, timedelta, timezone
-import random
-import requests as req
-from fastapi import APIRouter, Depends, HTTPException, status
+"""
+Auth Router — secure implementation.
+Fixes:
+- No self-registration as admin (403)
+- Brute-force lockout via KV store (Redis in prod, memory fallback in DEBUG only)
+- 15-min access tokens + rotating refresh tokens
+- Hashed OTPs with 5-min expiry, 60s send cooldown, 3 max attempts
+- Single-use 60s WebSocket tickets
+- Clean RefreshRequest (removed duplicate class)
+"""
+import uuid
+import smtplib
+from datetime import datetime, timezone
+from email.mime.multipart import MIMEMultipart
+from email.mime.text import MIMEText
+from typing import Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordRequestForm
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+from app.auth import (
+    create_access_token,
+    create_refresh_token,
+    generate_secure_otp,
+    get_current_active_user,
+    get_password_hash,
+    hash_otp,
+    hash_refresh_token,
+    revoke_all_tokens,
+    store_refresh_token,
+    verify_otp_hash,
+    verify_password,
+)
+from app.config import settings
 from app.database import get_db
-from app.models import User, UserRole, DriverProfile, LoyaltyPoints
-from app.schemas import UserCreate, UserResponse, Token, DriverProfileCreate, OTPVerify, EmailOTP, VerifyEmailOTP
-from pydantic import BaseModel
-from app.auth import get_password_hash, verify_password, create_access_token
+from app.models import DriverProfile, LoyaltyPoints, RefreshToken, User, UserRole
+from app.redis_client import get_kv, store_ws_ticket
+from app.schemas import (
+    DriverProfileCreate,
+    EmailOTP,
+    OTPVerify,
+    Token,
+    UserCreate,
+    VerifyEmailOTP,
+    WSTicketResponse,
+)
 
 router = APIRouter()
 
-@router.post("/register", response_model=Token, status_code=status.HTTP_201_CREATED)
-async def register(user_data: UserCreate, db: Session = Depends(get_db)):
-    """Register a new user (rider, driver, or admin)"""
-    # Check if user already exists
-    existing_user = db.query(User).filter(User.email == user_data.email).first()
-    if existing_user:
+MAX_LOGIN_ATTEMPTS = 5
+LOCKOUT_SECONDS = 900  # 15 min
+OTP_SALT_PREFIX = "otp_salt"
+OTP_HASH_PREFIX = "otp_hash"
+OTP_ATTEMPTS_PREFIX = "otp_attempts"
+OTP_EXPIRY_SECONDS = 300  # 5 min
+OTP_MAX_ATTEMPTS = 3
+WS_TICKET_TTL = 60  # seconds
+
+
+class RefreshRequest(BaseModel):
+    refresh_token: str
+    device_id: Optional[str] = None
+
+
+def _check_lockout(kv, key: str):
+    attempts = kv.get(key)
+    if attempts and int(attempts) >= MAX_LOGIN_ATTEMPTS:
+        ttl = kv.ttl(key)
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Email already registered. Please log in instead."
-        )
-    
-    # Create new user
-    hashed_password = get_password_hash(user_data.password)
-    
-    try:
-        new_user = User(
-            name=user_data.name,
-            email=user_data.email,
-            phone=user_data.phone,
-            password=hashed_password,
-            role=user_data.role,
-            is_active=True,
-            is_verified=True
-        )
-        
-        db.add(new_user)
-        db.commit()
-        db.refresh(new_user)
-        
-        # Create loyalty points for riders
-        if new_user.role == UserRole.RIDER:
-            loyalty = LoyaltyPoints(user_id=new_user.id)
-            db.add(loyalty)
-            db.commit()
-        
-        # Create driver profile for drivers
-        if new_user.role == UserRole.DRIVER:
-            license_number = f"LIC{new_user.id:06d}"
-            driver_profile = DriverProfile(
-                user_id=new_user.id,
-                license_number=license_number,
-                is_available=False
-            )
-            db.add(driver_profile)
-            db.commit()
-        
-        # Create access token
-        access_token = create_access_token(data={"sub": new_user.email})
-        
-        return {
-            "access_token": access_token,
-            "token_type": "bearer",
-            "user": new_user
-        }
-    except Exception as e:
-        db.rollback()
-        print(f"--- REGISTRATION ERROR: {e} ---")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Registration failed: {str(e)}"
+            status_code=429,
+            detail=f"Too many attempts. Try again in {max(ttl, 1)} seconds.",
         )
 
-@router.post("/login", response_model=Token)
-async def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
-    """Login endpoint"""
-    user = db.query(User).filter(User.email == form_data.username).first()
-    
-    if not user:
+
+def _record_failed(kv, key: str):
+    pipe = kv.pipeline()
+    pipe.incr(key)
+    pipe.expire(key, LOCKOUT_SECONDS)
+    pipe.execute()
+
+
+def _clear_lockout(kv, key: str):
+    kv.delete(key)
+
+
+@router.post("/register", response_model=Token, status_code=status.HTTP_201_CREATED)
+async def register(user_data: UserCreate, db: Session = Depends(get_db)):
+    if user_data.role == UserRole.ADMIN:
         raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Debug: User not found",
-            headers={"WWW-Authenticate": "Bearer"},
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Cannot self-register as admin",
         )
-        
-    if not verify_password(form_data.password, user.password):
-        # Temp debug: return hash comparison info
-        # WARNING: This leaks hash info, remove after debug
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail=f"Debug: Password mismatch. Stored: {user.password[:10]}...",
-            headers={"WWW-Authenticate": "Bearer"},
+
+    email = user_data.email.lower().strip()
+    if db.query(User).filter(User.email == email).first():
+        raise HTTPException(status_code=400, detail="Email already registered")
+
+    new_user = User(
+        name=user_data.name.strip(),
+        email=email,
+        phone=user_data.phone,
+        password=get_password_hash(user_data.password),
+        role=user_data.role,
+        is_active=True,
+        is_verified=False,
+    )
+    db.add(new_user)
+    db.commit()
+    db.refresh(new_user)
+
+    if new_user.role == UserRole.RIDER:
+        db.add(LoyaltyPoints(user_id=new_user.id))
+        db.commit()
+
+    if new_user.role == UserRole.DRIVER:
+        db.add(
+            DriverProfile(
+                user_id=new_user.id,
+                license_number=f"LIC{new_user.id:06d}",
+                is_available=False,
+            )
         )
-    
-    if not user.is_active:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Debug: Inactive user account"
-        )
-    
-    access_token = create_access_token(data={"sub": user.email})
-    
+        db.commit()
+
+    access_token = create_access_token({"sub": new_user.email})
+    raw_refresh = create_refresh_token()
+    store_refresh_token(db, new_user.id, raw_refresh)
     return {
         "access_token": access_token,
+        "refresh_token": raw_refresh,
         "token_type": "bearer",
-        "user": user
+        "user": new_user,
     }
+
+
+@router.post("/login", response_model=Token)
+async def login(
+    request: Request,
+    form_data: OAuth2PasswordRequestForm = Depends(),
+    db: Session = Depends(get_db),
+):
+    kv = get_kv()
+    email = form_data.username.lower().strip()
+    lock_key = f"login_fail:{email}"
+    _check_lockout(kv, lock_key)
+
+    user = db.query(User).filter(User.email == email).first()
+    if not user or not verify_password(form_data.password, user.password):
+        _record_failed(kv, lock_key)
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid credentials",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    if not user.is_active:
+        raise HTTPException(status_code=403, detail="Account disabled")
+
+    _clear_lockout(kv, lock_key)
+    access_token = create_access_token({"sub": user.email})
+    raw_refresh = create_refresh_token()
+    store_refresh_token(db, user.id, raw_refresh)
+    return {
+        "access_token": access_token,
+        "refresh_token": raw_refresh,
+        "token_type": "bearer",
+        "user": user,
+    }
+
+
+@router.post("/refresh", response_model=Token)
+async def refresh_access_token(body: RefreshRequest, db: Session = Depends(get_db)):
+    old_hash = hash_refresh_token(body.refresh_token)
+    rt = (
+        db.query(RefreshToken)
+        .filter(
+            RefreshToken.token_hash == old_hash,
+            RefreshToken.revoked == False,
+        )
+        .first()
+    )
+    if not rt:
+        raise HTTPException(status_code=401, detail="Invalid refresh token")
+
+    exp = rt.expires_at
+    if exp.tzinfo is None:
+        exp = exp.replace(tzinfo=timezone.utc)
+    if exp < datetime.now(timezone.utc):
+        raise HTTPException(status_code=401, detail="Refresh token expired")
+
+    rt.revoked = True
+    db.commit()
+
+    user = db.query(User).filter(User.id == rt.user_id).first()
+    if not user or not user.is_active:
+        raise HTTPException(status_code=401, detail="Account inactive or not found")
+
+    new_raw = create_refresh_token()
+    store_refresh_token(db, rt.user_id, new_raw, body.device_id)
+    access_token = create_access_token({"sub": user.email})
+    return {
+        "access_token": access_token,
+        "refresh_token": new_raw,
+        "token_type": "bearer",
+        "user": user,
+    }
+
+
+@router.post("/logout", status_code=204)
+async def logout(
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db),
+):
+    revoke_all_tokens(db, current_user.id)
+
 
 @router.post("/driver/register", response_model=Token, status_code=status.HTTP_201_CREATED)
 async def register_driver(
     user_data: UserCreate,
     driver_data: DriverProfileCreate,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
 ):
-    """Register a new driver with profile"""
-    # Check if user already exists
-    existing_user = db.query(User).filter(User.email == user_data.email).first()
-    if existing_user:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Email already registered"
-        )
-    
-    # Check if license number already exists
-    existing_license = db.query(DriverProfile).filter(
-        DriverProfile.license_number == driver_data.license_number
-    ).first()
-    if existing_license:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="License number already registered"
-        )
-    
-    # Create new driver user
-    hashed_password = get_password_hash(user_data.password)
-    
+    email = user_data.email.lower().strip()
+    if db.query(User).filter(User.email == email).first():
+        raise HTTPException(status_code=400, detail="Email already registered")
+    if (
+        db.query(DriverProfile)
+        .filter(DriverProfile.license_number == driver_data.license_number)
+        .first()
+    ):
+        raise HTTPException(status_code=400, detail="License number already registered")
+
     new_user = User(
-        name=user_data.name,
-        email=user_data.email,
+        name=user_data.name.strip(),
+        email=email,
         phone=user_data.phone,
-        password=hashed_password,
+        password=get_password_hash(user_data.password),
         role=UserRole.DRIVER,
         is_active=True,
-        is_verified=True
+        is_verified=False,
     )
-    
     db.add(new_user)
     db.commit()
     db.refresh(new_user)
-    
-    # Create driver profile
-    new_driver_profile = DriverProfile(
-        user_id=new_user.id,
-        license_number=driver_data.license_number,
-        vehicle_type=driver_data.vehicle_type,
-        vehicle_model=driver_data.vehicle_model,
-        vehicle_plate=driver_data.vehicle_plate,
 
-        vehicle_color=driver_data.vehicle_color,
-        city=driver_data.city
+    db.add(
+        DriverProfile(
+            user_id=new_user.id,
+            license_number=driver_data.license_number,
+            vehicle_type=driver_data.vehicle_type,
+            vehicle_model=driver_data.vehicle_model,
+            vehicle_plate=driver_data.vehicle_plate,
+            vehicle_color=driver_data.vehicle_color,
+            city=driver_data.city,
+            is_available=False,
+        )
     )
-    
-    db.add(new_driver_profile)
     db.commit()
-    
-    # Create access token
-    access_token = create_access_token(data={"sub": new_user.email})
-    
-    return {
-        "access_token": access_token,
-        "token_type": "bearer",
-        "user": new_user
-    }
 
-@router.post("/verify-otp", response_model=Token)
-async def verify_otp(verify_data: OTPVerify, db: Session = Depends(get_db)):
-    """Verify OTP and activate account"""
-    user = db.query(User).filter(User.email == verify_data.email).first()
-    
-    if not user:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="User not found"
-        )
-    
-    if user.is_active:
-         # Already active, just return token
-         access_token = create_access_token(data={"sub": user.email})
-         return {
-             "access_token": access_token,
-             "token_type": "bearer",
-             "user": user
-         }
-        
-    if not user.otp_code or not user.otp_expiry:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="No OTP verification pending"
-        )
-        
-    # Check expiry
-    # Ensure both are offset-aware or both offset-naive. 
-    # SQLAlchemy might return naive datetime. If so, assume UTC.
-    if user.otp_expiry.tzinfo is None:
-        user.otp_expiry = user.otp_expiry.replace(tzinfo=timezone.utc)
-        
-    if datetime.now(timezone.utc) > user.otp_expiry:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="OTP has expired. Please request a new one."
-        )
-        
-    if verify_data.otp != user.otp_code:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid OTP code"
-        )
-        
-    # Activate user
-    user.is_active = True
-    user.otp_code = None
-    user.otp_expiry = None
-    user.is_verified = True # Mark verified as well
-    db.commit()
-    db.refresh(user)
-    
-    # Return access token
-    access_token = create_access_token(data={"sub": user.email})
-    
+    access_token = create_access_token({"sub": new_user.email})
+    raw_refresh = create_refresh_token()
+    store_refresh_token(db, new_user.id, raw_refresh)
     return {
         "access_token": access_token,
+        "refresh_token": raw_refresh,
         "token_type": "bearer",
-        "user": user
+        "user": new_user,
     }
 
 
+def _verify_and_consume_otp(kv, email: str, entered_otp: str):
+    attempts_key = f"{OTP_ATTEMPTS_PREFIX}:{email}"
+    attempts = int(kv.get(attempts_key) or 0)
+    if attempts >= OTP_MAX_ATTEMPTS:
+        raise HTTPException(
+            status_code=429,
+            detail="Too many invalid attempts. Request a new OTP.",
+        )
 
-# In-memory OTP storage for demo purposes
-# In production, use Redis or Database with expiration
-email_otp_storage = {}
+    stored_hash = kv.get(f"{OTP_HASH_PREFIX}:{email}")
+    salt = kv.get(f"{OTP_SALT_PREFIX}:{email}")
+    if not stored_hash or not salt:
+        raise HTTPException(status_code=400, detail="No OTP pending or OTP expired")
 
-import smtplib
-from email.mime.text import MIMEText
-from email.mime.multipart import MIMEMultipart
-from app.config import settings
+    if not verify_otp_hash(entered_otp, stored_hash, salt):
+        kv.incr(attempts_key)
+        kv.expire(attempts_key, OTP_EXPIRY_SECONDS)
+        remaining = max(0, OTP_MAX_ATTEMPTS - attempts - 1)
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid OTP. {remaining} attempt(s) remaining.",
+        )
+
+    kv.delete(f"{OTP_HASH_PREFIX}:{email}")
+    kv.delete(f"{OTP_SALT_PREFIX}:{email}")
+    kv.delete(attempts_key)
+
 
 @router.post("/send-email-otp")
 def send_email_otp(data: EmailOTP):
-    """Generate and send an OTP to the email"""
-    # Generate 6-digit OTP
-    otp = "".join([str(random.randint(0, 9)) for _ in range(6)])
-    
-    # Store OTP
-    email_otp_storage[data.email] = otp
-    
-    print(f"============================================")
-    print(f"📧 EMAIL OTP for {data.email}: {otp}")
-    print(f"============================================")
-    
-    # Try sending via SMTP if credentials exist
+    kv = get_kv()
+    email = data.email.lower().strip()
+    rate_key = f"otp_send_rate:{email}"
+    if kv.get(rate_key):
+        raise HTTPException(
+            status_code=429,
+            detail="OTP already sent. Wait 60 seconds before retrying.",
+        )
+
+    otp = generate_secure_otp()
+    salt = uuid.uuid4().hex
+    kv.setex(f"{OTP_HASH_PREFIX}:{email}", OTP_EXPIRY_SECONDS, hash_otp(otp, salt))
+    kv.setex(f"{OTP_SALT_PREFIX}:{email}", OTP_EXPIRY_SECONDS, salt)
+    kv.delete(f"{OTP_ATTEMPTS_PREFIX}:{email}")
+    kv.setex(rate_key, 60, "1")
+
     if settings.email_username and settings.email_password:
         try:
             msg = MIMEMultipart()
-            msg['From'] = settings.email_from
-            msg['To'] = data.email
-            msg['Subject'] = "Your Voyago Verification Code"
-            
-            body = f"""
-            <html>
-                <body style="font-family: Arial, sans-serif; padding: 20px;">
-                    <h2 style="color: #3b82f6;">Verify Your Email</h2>
-                    <p>Your OTP code is:</p>
-                    <h1 style="background-color: #f3f4f6; padding: 10px; display: inline-block; border-radius: 8px;">{otp}</h1>
-                    <p>This code will expire in 10 minutes.</p>
-                </body>
-            </html>
-            """
-            msg.attach(MIMEText(body, 'html'))
-            
-            with smtplib.SMTP(settings.email_host, settings.email_port) as server:
-                server.starttls()
-                server.login(settings.email_username, settings.email_password)
-                server.send_message(msg)
-                
-            print(f"INFO: OTP email sent to {data.email}")
-            return {"message": f"OTP sent to {data.email}"} 
-            
-        except Exception as e:
-            print(f"SMTP Error: {e}")
+            msg["From"] = settings.email_from
+            msg["To"] = email
+            msg["Subject"] = "Your Voyago Verification Code"
+            msg.attach(
+                MIMEText(
+                    f"<h2>Your OTP: <b>{otp}</b></h2><p>Expires in 5 minutes. Do not share.</p>",
+                    "html",
+                )
+            )
+            with smtplib.SMTP(settings.email_host, settings.email_port) as s:
+                s.starttls()
+                s.login(settings.email_username, settings.email_password)
+                s.send_message(msg)
+        except Exception:
             raise HTTPException(status_code=500, detail="Failed to send OTP email")
-    
-    print("ERROR: SMTP Credentials missing")
-    raise HTTPException(status_code=500, detail="Email service not configured")
+        return {"message": "OTP sent"}
+
+    raise HTTPException(status_code=503, detail="Email service not configured")
+
 
 @router.post("/verify-email-otp")
-def verify_email_otp(data: VerifyEmailOTP):
-    """Verify the submitted OTP"""
-    stored_otp = email_otp_storage.get(data.email)
-    
-    if not stored_otp:
-        raise HTTPException(status_code=400, detail="No OTP requested for this email")
-        
-    if stored_otp != data.otp:
-        raise HTTPException(status_code=400, detail="Invalid OTP")
-        
-    # Clear OTP after successful verification
-    del email_otp_storage[data.email]
-    
+def verify_email_otp(data: VerifyEmailOTP, db: Session = Depends(get_db)):
+    email = data.email.lower().strip()
+    _verify_and_consume_otp(get_kv(), email, data.otp)
+    user = db.query(User).filter(User.email == email).first()
+    if user:
+        user.is_verified = True
+        db.commit()
     return {"message": "Email verified successfully"}
+
+
+@router.post("/verify-otp", response_model=Token)
+def verify_otp(verify_data: OTPVerify, db: Session = Depends(get_db)):
+    """Verify hashed OTP for account verification and return fresh tokens."""
+    email = verify_data.email.lower().strip()
+    _verify_and_consume_otp(get_kv(), email, verify_data.otp)
+
+    user = db.query(User).filter(User.email == email).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    user.is_verified = True
+    user.is_active = True
+    db.commit()
+    db.refresh(user)
+
+    access_token = create_access_token({"sub": user.email})
+    raw_refresh = create_refresh_token()
+    store_refresh_token(db, user.id, raw_refresh)
+    return {
+        "access_token": access_token,
+        "refresh_token": raw_refresh,
+        "token_type": "bearer",
+        "user": user,
+    }
+
+
+@router.post("/ws-ticket", response_model=WSTicketResponse)
+async def generate_ws_ticket(current_user: User = Depends(get_current_active_user)):
+    """Single-use 60s ticket for WS handshake; never expose raw JWT in URL."""
+    ticket = uuid.uuid4().hex
+    store_ws_ticket(ticket, current_user.id, WS_TICKET_TTL)
+    return {"ticket": ticket, "expires_in": WS_TICKET_TTL}

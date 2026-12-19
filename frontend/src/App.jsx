@@ -36,13 +36,17 @@ import TermsPage from './pages/TermsPage'
 import PolicyPage from './pages/PolicyPage'
 
 function ProtectedRoute({ children, allowedRoles }) {
-  const { isAuthenticated, user, role } = useAuthStore()
+  const { isAuthenticated, isHydrated, user, role } = useAuthStore()
 
-  // Debug logging
-  console.log('ProtectedRoute check:', { isAuthenticated, user, role, allowedRoles })
+  if (!isHydrated) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-black text-white">
+        Loading...
+      </div>
+    )
+  }
 
   if (!isAuthenticated) {
-    console.log('User not authenticated, redirecting to login')
     return <Navigate to="/login" replace />
   }
 

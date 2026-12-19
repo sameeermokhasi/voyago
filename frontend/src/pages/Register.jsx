@@ -39,8 +39,8 @@ export default function Register() {
       return
     }
 
-    if (formData.password.length < 6) {
-      setError('Password must be at least 6 characters long')
+    if (formData.password.length < 8) {
+      setError('Password must be at least 8 characters long')
       return
     }
 
@@ -48,7 +48,6 @@ export default function Register() {
 
     try {
       let data;
-      const currentPort = window.location.port;
 
       if (formData.role === 'driver') {
         data = await authService.registerDriver(
@@ -79,19 +78,7 @@ export default function Register() {
       }
 
       const role = data.user.role;
-      let targetPort = '';
-      
-      if (role === 'rider') targetPort = '5000';
-      else if (role === 'driver') targetPort = '6001';
-      else if (role === 'admin') targetPort = '7001';
-
-      if (currentPort !== targetPort && targetPort !== '') {
-         const userStr = encodeURIComponent(JSON.stringify(data.user));
-         window.location.href = `http://127.0.0.1:${targetPort}/?token=${data.access_token}&user=${userStr}`;
-         return;
-      }
-
-      login(data.access_token, data.user)
+      await login(data.access_token, data.user, data.refresh_token || null)
       if (role === 'driver') navigate('/driver')
       else navigate('/rider')
     } catch (err) {

@@ -6,6 +6,7 @@ import { AgentScene } from './agent-scene'
 import { AgentStatus } from './agent-status'
 import { TravelResult } from './travel-result'
 import { TravelDossier } from './travel-dossier'
+import { resolveWsBase } from '../lib/axios'
 import {
   DURATIONS,
   DURATION_LABELS,
@@ -61,10 +62,7 @@ export function TravelPlanner({ onSelectPlan }) {
     reset()
     setState('thinking')
 
-    let wsBase = import.meta.env.VITE_API_URL ? import.meta.env.VITE_API_URL.replace(/^http/, 'ws') : 'ws://127.0.0.1:8000'
-    if (wsBase.endsWith('/api')) wsBase = wsBase.replace('/api', '')
-    if (wsBase.endsWith('/api/')) wsBase = wsBase.replace('/api/', '')
-
+    const wsBase = resolveWsBase()
     const ws = new WebSocket(`${wsBase}/ws/travel-planner`)
     
     ws.onopen = () => {

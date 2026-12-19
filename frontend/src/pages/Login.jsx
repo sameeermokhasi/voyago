@@ -15,9 +15,8 @@ export default function Login() {
   const login = useAuthStore((state) => state.login)
   const [serverStatus, setServerStatus] = useState('checking')
 
-  // Check for token in URL on mount (for cross-port redirection)
+  // Check for token in URL on mount (optional SSO/legacy redirect)
   useEffect(() => {
-
     const params = new URLSearchParams(window.location.search)
     const token = params.get('token')
     const userStr = params.get('user')
@@ -26,8 +25,6 @@ export default function Login() {
       try {
         const user = JSON.parse(decodeURIComponent(userStr))
         login(token, user)
-
-        // Navigate based on role
         if (user.role === 'rider') navigate('/rider')
         else if (user.role === 'driver') navigate('/driver')
         else if (user.role === 'admin') navigate('/admin')
@@ -35,15 +32,13 @@ export default function Login() {
         console.error('Failed to parse user from URL', e)
       }
     }
-  }, [])
-
-
-
+  }, [login, navigate])
 
   const checkServerStatus = async () => {
     setServerStatus('checking');
     try {
-      await api.get('/ping', { timeout: 5000 }); // Short timeout for check
+      const healthUrl = api.defaults.baseURL.replace(/\/api$/, '') + '/ping';
+      await api.get(healthUrl, { baseURL: '', timeout: 45000 });
       setServerStatus('online');
     } catch (e) {
       console.error("Server Check Failed:", e);
@@ -55,9 +50,6 @@ export default function Login() {
     checkServerStatus();
   }, []);
 
-
-
-
   const handleSubmit = async (e) => {
     e.preventDefault()
     setError('')
@@ -66,27 +58,12 @@ export default function Login() {
     try {
       const data = await authService.login(email, password)
       const role = data.user.role
-      // ... (existing port redirection logic preserved if needed, but standard flow follows role) ...
-
-      const currentPort = window.location.port;
-      let targetPort = '';
-      
-      if (role === 'rider') targetPort = '5000';
-      else if (role === 'driver') targetPort = '6001';
-      else if (role === 'admin') targetPort = '7001';
-
-      if (currentPort !== targetPort && targetPort !== '') {
-         // Redirect to the correct port, passing token and user
-         const userStr = encodeURIComponent(JSON.stringify(data.user));
-         window.location.href = `http://127.0.0.1:${targetPort}/?token=${data.access_token}&user=${userStr}`;
-         return; // Stop execution here
-      }
-
-      login(data.access_token, data.user)
+      await login(data.access_token, data.user, data.refresh_token || null)
 
       if (role === 'rider') navigate('/rider')
       else if (role === 'driver') navigate('/driver')
       else if (role === 'admin') navigate('/admin')
+      else navigate('/')
     } catch (err) {
       let errorMessage = 'Login failed. Please try again.';
       if (err.response?.data?.detail) {

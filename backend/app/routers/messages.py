@@ -7,7 +7,7 @@ from datetime import datetime
 
 from app.database import get_db
 from app import models
-from app.auth import get_current_user
+from app.auth import get_current_active_user
 from app.websocket import manager
 
 router = APIRouter()
@@ -25,9 +25,9 @@ class MessageOut(BaseModel):
     ride_id: Optional[int]
     is_read: bool
     created_at: datetime
-    
+
     class Config:
-        orm_mode = True
+        from_attributes = True
 
 class ConversationSummary(BaseModel):
     user_id: int
@@ -40,12 +40,26 @@ class ConversationSummary(BaseModel):
 async def send_message(
     msg: MessageCreate,
     db: Session = Depends(get_db),
-    current_user: models.User = Depends(get_current_user)
+    current_user: models.User = Depends(get_current_active_user)
 ):
+    if not msg.content or not msg.content.strip():
+        raise HTTPException(status_code=400, detail="Message cannot be empty")
+    if len(msg.content) > 2000:
+        raise HTTPException(status_code=400, detail="Message too long (max 2000 chars)")
+
     # Verify receiver exists
     receiver = db.query(models.User).filter(models.User.id == msg.receiver_id).first()
     if not receiver:
         raise HTTPException(status_code=404, detail="Receiver not found")
+
+    # If tied to a ride, enforce both users belong to that ride (IDOR guard)
+    if msg.ride_id is not None:
+        ride = db.query(models.Ride).filter(models.Ride.id == msg.ride_id).first()
+        if not ride:
+            raise HTTPException(status_code=404, detail="Ride not found")
+        participants = {ride.rider_id, ride.driver_id}
+        if current_user.id not in participants or msg.receiver_id not in participants:
+            raise HTTPException(status_code=403, detail="Not authorized to message for this ride")
 
     new_message = models.Message(
         sender_id=current_user.id,
@@ -79,7 +93,7 @@ async def send_message(
 def get_conversation(
     other_user_id: int,
     db: Session = Depends(get_db),
-    current_user: models.User = Depends(get_current_user)
+    current_user: models.User = Depends(get_current_active_user)
 ):
     messages = db.query(models.Message).filter(
         or_(
@@ -100,7 +114,7 @@ def get_conversation(
 @router.get("/recent", response_model=List[ConversationSummary])
 def get_recent_conversations(
     db: Session = Depends(get_db),
-    current_user: models.User = Depends(get_current_user)
+    current_user: models.User = Depends(get_current_active_user)
 ):
     # This query is a bit complex. We want the latest message per conversation.
     # We'll fetch all messages involving the user, then group by the other person in python for simplicity 

@@ -5,7 +5,7 @@ from typing import List
 import random
 import string
 from datetime import datetime
-from pydantic import BaseModel # Added
+from pydantic import BaseModel
 
 from app.database import get_db
 from app.models import User, Vacation, UserRole, Transaction, LoyaltyPoints, RideStatus
@@ -13,30 +13,13 @@ from app.schemas import VacationCreate, VacationResponse
 from app.auth import get_current_active_user
 from app.routers.vacation_scheduler import schedule_next_ride
 from app.utils import calculate_distance, calculate_fare
-from app.services.ai_visualizer import visualizer # Added
-from app.services.travel_buddy_agent import travel_buddy_agent # Added
+from app.services.ai_visualizer import visualizer
 import json
 
 router = APIRouter()
 
-class TravelBuddyRequestModel(BaseModel):
-    city: str
-    budget: float = 10000.0
-    currency: str = "INR"
-    travel_style: str = "explorer"
-
-@router.post("/travel-buddy")
-async def generate_vacation_travel_buddy(request: TravelBuddyRequestModel):
-    """Travel Buddy Agent endpoint nested under /api/vacation/travel-buddy"""
-    try:
-        return travel_buddy_agent.execute(
-            city=request.city,
-            budget=request.budget,
-            currency=request.currency,
-            travel_style=request.travel_style or "explorer"
-        )
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+# P0#4: /travel-buddy under vacation was also public — moved to protected /api/travel-buddy router.
+# This duplicate public endpoint is removed.
 
 class VisualizeRequest(BaseModel):
     destination: str

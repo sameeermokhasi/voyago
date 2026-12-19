@@ -4,9 +4,12 @@ from sqlalchemy import and_
 from typing import List
 
 from app.database import get_db
-from app.database import get_db
-from app.models import User, DriverProfile, UserRole, Ride, RideStatus, Transaction, SavedCard
-from app.schemas import UserResponse, DriverProfileResponse, DriverProfileUpdate, DriverWithProfile, LocationUpdate, WalletAdd, UserUpdate, TransactionResponse, SavedCardCreate, SavedCardResponse
+from app.models import User, DriverProfile, UserRole, Ride, RideStatus, Transaction, PaymentMethod
+from app.schemas import (
+    UserResponse, DriverProfileResponse, DriverProfileUpdate, DriverWithProfile,
+    LocationUpdate, UserUpdate, TransactionResponse, PaymentMethodResponse,
+    WalletRechargeRequest,
+)
 from app.auth import get_current_active_user
 from app.websocket import manager
 
@@ -206,22 +209,6 @@ async def toggle_driver_availability(
     
     return user_dict
 
-@router.post("/wallet/add", response_model=UserResponse)
-async def add_money_to_wallet(
-    wallet_data: WalletAdd,
-    current_user: User = Depends(get_current_active_user),
-    db: Session = Depends(get_db)
-):
-    """Add money to user's wallet"""
-    # Only riders can add money manually (drivers earn from rides)
-    # But for testing/flexibility, we might allow both or restrict.
-    # User request: "make the amount in the wallet initial amount to 0 in rider section only if he adds the amount"
-    
-    current_user.wallet_balance = float(current_user.wallet_balance or 0) + wallet_data.amount
-    db.commit()
-    db.refresh(current_user)
-    return current_user
-
 @router.get("/transactions", response_model=List[TransactionResponse])
 async def get_transactions(
     current_user: User = Depends(get_current_active_user),
@@ -266,8 +253,6 @@ async def update_driver_profile(
         driver_profile.vehicle_color = profile_update.vehicle_color
     if profile_update.license_number is not None:
         driver_profile.license_number = profile_update.license_number if profile_update.license_number.strip() else None
-    if profile_update.aadhar_card_number is not None:
-        driver_profile.aadhar_card_number = profile_update.aadhar_card_number if profile_update.aadhar_card_number.strip() else None
     if profile_update.city is not None:
         driver_profile.city = profile_update.city
         
@@ -304,73 +289,29 @@ async def update_user_profile(
     db.refresh(current_user)
     return current_user
 
-@router.get("/cards", response_model=List[SavedCardResponse])
-async def get_saved_cards(
+@router.get("/payment-methods", response_model=List[PaymentMethodResponse])
+async def get_payment_methods(
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db)
 ):
-    """Get user's saved cards"""
-    cards = db.query(SavedCard).filter(
-        SavedCard.user_id == current_user.id
-    ).order_by(SavedCard.created_at.desc()).all()
-    return cards
+    """Get user's saved payment methods (gateway tokens only, no card data)"""
+    methods = db.query(PaymentMethod).filter(
+        PaymentMethod.user_id == current_user.id
+    ).order_by(PaymentMethod.created_at.desc()).all()
+    return methods
 
-@router.post("/cards", response_model=SavedCardResponse)
-async def add_saved_card(
-    card_data: SavedCardCreate,
+@router.delete("/payment-methods/{method_id}", status_code=204)
+async def delete_payment_method(
+    method_id: int,
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db)
 ):
-    """Add a new saved card"""
-    # check if card already exists (simple check by last4 for now)
-    existing_card = db.query(SavedCard).filter(
-        and_(
-            SavedCard.user_id == current_user.id,
-            SavedCard.last4 == card_data.last4,
-            SavedCard.brand == card_data.brand
-        )
+    """Delete a payment method (also detaches from gateway in Phase 2)"""
+    method = db.query(PaymentMethod).filter(
+        PaymentMethod.id == method_id,
+        PaymentMethod.user_id == current_user.id  # IDOR guard
     ).first()
-    
-    if existing_card:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Card already exists"
-        )
-        
-    new_card = SavedCard(
-        user_id=current_user.id,
-        last4=card_data.last4,
-        brand=card_data.brand,
-        expiry_month=card_data.expiry_month,
-        expiry_year=card_data.expiry_year,
-        holder_name=card_data.holder_name
-    )
-    
-    db.add(new_card)
+    if not method:
+        raise HTTPException(status_code=404, detail="Payment method not found")
+    db.delete(method)
     db.commit()
-    db.refresh(new_card)
-    return new_card
-
-@router.delete("/cards/{card_id}")
-async def delete_saved_card(
-    card_id: int,
-    current_user: User = Depends(get_current_active_user),
-    db: Session = Depends(get_db)
-):
-    """Delete a saved card"""
-    card = db.query(SavedCard).filter(
-        and_(
-            SavedCard.id == card_id,
-            SavedCard.user_id == current_user.id
-        )
-    ).first()
-    
-    if not card:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Card not found"
-        )
-        
-    db.delete(card)
-    db.commit()
-    return {"message": "Card deleted successfully"}

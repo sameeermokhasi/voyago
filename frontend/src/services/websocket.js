@@ -1,108 +1,108 @@
-import { useAuthStore } from '../store/authStore';
+/**
+ * WebSocket service:
+ * - Single-use ticket handshake (never exposes raw JWT in URL)
+ * - Resets _destroyed on connect() so re-login works cleanly
+ * - Exponential backoff reconnect
+ */
+import api, { resolveWsBase } from '../lib/axios';
 
 class WebSocketService {
   constructor() {
     this.ws = null;
-    this.reconnectAttempts = 0;
-    this.maxReconnectAttempts = 5;
-    this.reconnectInterval = 3000;
     this.listeners = {};
+    this.reconnectDelay = 1000;
+    this.maxDelay = 30000;
+    this._destroyed = false;
+    this._reconnectTimer = null;
+    this._connecting = false;
   }
 
-  connect() {
-    const { token } = useAuthStore.getState();
-    if (!token) {
-      console.error('No auth token available for WebSocket connection');
+  async connect() {
+    this._destroyed = false;
+    if (
+      this._connecting ||
+      this.ws?.readyState === WebSocket.OPEN ||
+      this.ws?.readyState === WebSocket.CONNECTING
+    ) {
       return;
     }
 
-    // Close existing connection if any
-    if (this.ws) {
-      this.ws.close();
+    this._connecting = true;
+    try {
+      const { data } = await api.post('auth/ws-ticket');
+      if (this._destroyed) return;
+
+      const wsBase = resolveWsBase();
+      const socket = new WebSocket(`${wsBase}/ws?ticket=${encodeURIComponent(data.ticket)}`);
+      this.ws = socket;
+
+      socket.onopen = () => {
+        this.reconnectDelay = 1000;
+        this._emit('open');
+      };
+
+      socket.onmessage = (e) => {
+        try {
+          const msg = JSON.parse(e.data);
+          if (msg.type) this._emit(msg.type, msg);
+          this._emit('message', msg);
+        } catch {
+          // Ignore malformed WS payloads
+        }
+      };
+
+      socket.onclose = () => {
+        if (this.ws === socket) this.ws = null;
+        this._scheduleReconnect();
+      };
+
+      socket.onerror = () => socket.close();
+    } catch {
+      this._scheduleReconnect();
+    } finally {
+      this._connecting = false;
     }
-
-    // Create new WebSocket connection
-    const wsUrl = `ws://localhost:8000/ws/${token}`;
-    this.ws = new WebSocket(wsUrl);
-
-    this.ws.onopen = () => {
-      console.log('WebSocket connected');
-      this.reconnectAttempts = 0;
-      this.notifyListeners('connected');
-    };
-
-    this.ws.onmessage = (event) => {
-      try {
-        const data = JSON.parse(event.data);
-        this.notifyListeners('message', data);
-      } catch (error) {
-        console.error('Failed to parse WebSocket message:', error);
-      }
-    };
-
-    this.ws.onclose = () => {
-      console.log('WebSocket disconnected');
-      this.notifyListeners('disconnected');
-      this.reconnect();
-    };
-
-    this.ws.onerror = (error) => {
-      console.error('WebSocket error:', error);
-      this.notifyListeners('error', error);
-    };
   }
 
-  reconnect() {
-    if (this.reconnectAttempts < this.maxReconnectAttempts) {
-      this.reconnectAttempts++;
-      setTimeout(() => {
-        console.log(`Attempting to reconnect... (${this.reconnectAttempts}/${this.maxReconnectAttempts})`);
-        this.connect();
-      }, this.reconnectInterval);
-    } else {
-      console.error('Max reconnect attempts reached');
-      this.notifyListeners('maxReconnectAttemptsReached');
-    }
+  _scheduleReconnect() {
+    if (this._destroyed || this._reconnectTimer) return;
+    this._reconnectTimer = setTimeout(() => {
+      this._reconnectTimer = null;
+      this.connect();
+    }, this.reconnectDelay);
+    this.reconnectDelay = Math.min(this.reconnectDelay * 2, this.maxDelay);
   }
 
   disconnect() {
-    if (this.ws) {
-      this.ws.close();
-      this.ws = null;
+    this._destroyed = true;
+    if (this._reconnectTimer) {
+      clearTimeout(this._reconnectTimer);
+      this._reconnectTimer = null;
+    }
+    this.ws?.close();
+    this.ws = null;
+  }
+
+  sendMessage(data) {
+    if (this.ws?.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify(data));
     }
   }
 
-  sendMessage(message) {
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.ws.send(JSON.stringify(message));
-    } else {
-      console.error('WebSocket is not connected');
+  addListener(event, cb) {
+    if (!this.listeners[event]) this.listeners[event] = [];
+    if (!this.listeners[event].includes(cb)) {
+      this.listeners[event].push(cb);
     }
   }
 
-  addListener(eventType, callback) {
-    if (!this.listeners[eventType]) {
-      this.listeners[eventType] = [];
-    }
-    this.listeners[eventType].push(callback);
+  removeListener(event, cb) {
+    this.listeners[event] = (this.listeners[event] || []).filter((f) => f !== cb);
   }
 
-  removeListener(eventType, callback) {
-    if (this.listeners[eventType]) {
-      this.listeners[eventType] = this.listeners[eventType].filter(cb => cb !== callback);
-    }
-  }
-
-  notifyListeners(eventType, data) {
-    if (this.listeners[eventType]) {
-      this.listeners[eventType].forEach(callback => callback(data));
-    }
-  }
-
-  isConnected() {
-    return this.ws && this.ws.readyState === WebSocket.OPEN;
+  _emit(event, data) {
+    (this.listeners[event] || []).forEach((cb) => cb(data));
   }
 }
 
-// Export singleton instance
 export const websocketService = new WebSocketService();

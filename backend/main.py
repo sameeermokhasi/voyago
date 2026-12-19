@@ -1,162 +1,155 @@
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Depends, Request
-from fastapi.middleware.cors import CORSMiddleware
+"""
+Hardened main.py:
+- Strict CORS allow-list (no "*")
+- Security headers middleware (HSTS, CSP, X-Frame-Options, etc.)
+- WS endpoint uses single-use ticket-based auth (P0#7)
+- Rate limiting via slowapi (Redis in prod; memory fallback in DEBUG only)
+- All active routers mounted (including intercity, travel_stream, payments, referrals)
+"""
+import json
 from contextlib import asynccontextmanager
+
 import uvicorn
+from fastapi import FastAPI, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+from slowapi import Limiter, _rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
+from slowapi.util import get_remote_address
 
-from app.database import engine, Base, get_db
-from app.models import User, UserRole
-from app.routers import auth, rides, users, admin, vacation, vacation_scheduler, messages, travel_buddy
+from app.config import settings
+from app.database import Base, engine
+from app.redis_client import get_limiter_storage_uri
+from app.routers import (
+    admin,
+    auth,
+    intercity,
+    messages,
+    payments,
+    referrals,
+    rides,
+    travel_buddy,
+    travel_stream,
+    users,
+    vacation,
+    vacation_scheduler,
+)
 from app.websocket import manager
-from app.auth import decode_access_token, get_current_active_user
-from sqlalchemy.orm import Session
 
-print("--- LOADING MAIN.PY v2 (PING INCLUDED) ---")
+limiter = Limiter(key_func=get_remote_address, storage_uri=get_limiter_storage_uri())
+
+ALLOWED_ORIGINS = [o.strip() for o in settings.allowed_origins.split(",") if o.strip()]
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    print("--- LIFESPAN STARTUP ---")
-    # Startup
-    try:
-        Base.metadata.create_all(bind=engine)
-        print("--- DATABASE TABLES CREATED ---")
-    except Exception as e:
-        print(f"--- DB ERROR: {e} ---")
+    Base.metadata.create_all(bind=engine)
+    await manager.initialize()
     yield
-    # Shutdown
-    print("--- SHUTDOWN ---")
+    await manager.shutdown()
+
 
 app = FastAPI(
-    title="Uber Clone API",
-    description="Comprehensive ride-hailing and vacation platform",
-    version="1.0.0",
-    lifespan=lifespan
+    title="Voyago API",
+    version="2.0.0",
+    docs_url="/docs" if settings.debug else None,
+    redoc_url=None,
+    lifespan=lifespan,
 )
 
-# CORS middleware - Updated to allow all frontend ports
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+
 app.add_middleware(
     CORSMiddleware,
-    # allow_origins=[...], # Commented out for debug
-    allow_origins=["*"], # Allow ALL origins
-    allow_credentials=False, # Must be False when using "*"
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=ALLOWED_ORIGINS,
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-Requested-With"],
+    max_age=600,
 )
 
+
 @app.middleware("http")
-async def log_requests(request: Request, call_next):
-    print(f"--- REQUEST: {request.method} {request.url.path} ---")
-    response = await call_next(request)
-    print(f"--- RESPONSE: {response.status_code} ---")
+async def security_headers(request: Request, call_next):
+    response: Response = await call_next(request)
+    response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains; preload"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["X-XSS-Protection"] = "1; mode=block"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    response.headers["Permissions-Policy"] = "geolocation=(self), camera=(self)"
+    response.headers["Content-Security-Policy"] = (
+        "default-src 'self'; "
+        "script-src 'self' https://checkout.razorpay.com; "
+        "frame-src https://api.razorpay.com https://checkout.razorpay.com; "
+        "style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data: https:; "
+        "connect-src 'self' wss: https:;"
+    )
+    if request.url.path.startswith(("/api/auth", "/api/users/wallet", "/api/payments")):
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Pragma"] = "no-cache"
     return response
 
-# Include routers (Both /api/* and direct /* for all proxies)
-app.include_router(auth.router, prefix="/api/auth", tags=["Authentication"])
-app.include_router(auth.router, prefix="/auth", tags=["Authentication (Direct)"])
-app.include_router(rides.router, prefix="/api/rides", tags=["Rides"])
-app.include_router(rides.router, prefix="/rides", tags=["Rides (Direct)"])
-app.include_router(users.router, prefix="/api/users", tags=["Users"])
-app.include_router(users.router, prefix="/users", tags=["Users (Direct)"])
-app.include_router(admin.router, prefix="/api/admin", tags=["Admin"])
-app.include_router(admin.router, prefix="/admin", tags=["Admin (Direct)"])
-app.include_router(vacation.router, prefix="/api/vacation", tags=["Vacation"])
-app.include_router(vacation.router, prefix="/vacation", tags=["Vacation (Direct)"])
-app.include_router(vacation_scheduler.router, prefix="/api/scheduler", tags=["Vacation Scheduler"])
-app.include_router(vacation_scheduler.router, prefix="/scheduler", tags=["Vacation Scheduler (Direct)"])
-app.include_router(messages.router, prefix="/api/messages", tags=["Messages"])
-app.include_router(messages.router, prefix="/messages", tags=["Messages (Direct)"])
-app.include_router(travel_buddy.router, prefix="/api/travel-buddy", tags=["Travel Buddy Agent"])
-app.include_router(travel_buddy.router, prefix="/travel-buddy", tags=["Travel Buddy (Direct)"])
+
+for prefix, router in [
+    ("/api/auth", auth.router),
+    ("/api/rides", rides.router),
+    ("/api/users", users.router),
+    ("/api/admin", admin.router),
+    ("/api/vacation", vacation.router),
+    ("/api/scheduler", vacation_scheduler.router),
+    ("/api/messages", messages.router),
+    ("/api/travel-buddy", travel_buddy.router),
+    ("/api/intercity", intercity.router),
+    ("/api/payments", payments.router),
+]:
+    app.include_router(router, prefix=prefix)
+
+app.include_router(referrals.router)
+app.include_router(travel_stream.router)
+
+
+@app.get("/health")
+async def health():
+    return {"status": "ok"}
+
 
 @app.get("/ping")
 async def ping():
     return "pong"
 
-@app.get("/")
-async def root():
-    return {
-        "message": "Uber Clone API",
-        "version": "1.0.0",
-        "status": "operational"
-    }
 
-@app.get("/health")
-async def health_check():
-    return {"status": "healthy"}
-
-@app.get("/test-db")
-async def test_db(current_user: User = Depends(get_current_active_user), db: Session = Depends(get_db)):
-    try:
-        # Test database connection by querying a simple table
-        count = db.query(User).count()
-        return {"status": "Database connection successful", "user_count": count}
-    except Exception as e:
-        return {"status": "Database connection failed", "error": str(e)}
-
-@app.get("/test-user-role/{user_id}")
-async def test_user_role(user_id: int, db: Session = Depends(get_db)):
-    user = db.query(User).filter(User.id == user_id).first()
-    if not user:
-        return {"error": "User not found"}
-    
-    return {
-        "user_id": user.id,
-        "email": user.email,
-        "role": user.role,
-        "is_driver": user.role == UserRole.DRIVER
-    }
-
-@app.websocket("/ws/{token}")
-async def websocket_endpoint(websocket: WebSocket, token: str, db: Session = Depends(get_db)):
-    # Decode token to get user info
-    payload = decode_access_token(token)
-    if not payload:
-        await websocket.close(code=1008)
+@app.websocket("/ws")
+async def websocket_endpoint(websocket: WebSocket, ticket: str = ""):
+    """Ticket-based WS auth. Client calls POST /api/auth/ws-ticket first."""
+    if not ticket:
+        await websocket.close(code=4001)
         return
-    
-    user_email = payload.get("sub")
-    if not user_email:
-        await websocket.close(code=1008)
+
+    user_id = await manager.authenticate_ticket(ticket)
+    if not user_id:
+        await websocket.close(code=4003)
         return
-    
-    # Get actual user from database
-    user = db.query(User).filter(User.email == user_email).first()
-    if not user:
-        await websocket.close(code=1008)
+
+    connected = await manager.connect(websocket, user_id)
+    if not connected:
         return
-    
-    user_id = user.id
-    
-    await manager.connect(websocket, user_id)
+
     try:
         while True:
-            data = await websocket.receive_text()
+            raw = await websocket.receive_text()
             try:
-                # Attempt to parse json
-                import json
-                msg_data = json.loads(data)
-                
-                if msg_data.get("type") == "SAFETY_ALERT":
-                    # Broadcast critical alerts to all connected clients (Riders)
-                    await manager.broadcast(msg_data)
+                msg = json.loads(raw)
+                if msg.get("type") == "SAFETY_ALERT":
+                    await manager.broadcast(msg)
                 else:
-                    # Echo back for testing or other messages
-                    await manager.send_personal_message(
-                        {"type": "message", "data": data},
-                        user_id
-                    )
+                    await manager.send_personal_message({"type": "echo", "data": raw}, user_id)
             except Exception:
-                # If not JSON or error, just echo
-                await manager.send_personal_message(
-                        {"type": "message", "data": data},
-                        user_id
-                    )
+                pass
     except WebSocketDisconnect:
         manager.disconnect(websocket, user_id)
 
-@app.api_route("/{path_name:path}", methods=["GET", "POST", "PUT", "DELETE", "OPTIONS", "HEAD", "PATCH"])
-async def catch_all(request: Request, path_name: str):
-    print(f"--- CATCH ALL HIT: {request.method} {path_name} ---")
-    return {"status": "404", "message": "Path matched catch-all", "path": path_name}
 
 if __name__ == "__main__":
-    uvicorn.run("main:app", host="0.0.0.0", port=8000, reload=True)
+    uvicorn.run("main:app", host="0.0.0.0", port=8000, reload=settings.debug)

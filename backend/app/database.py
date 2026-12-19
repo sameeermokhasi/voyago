@@ -16,7 +16,8 @@ if sqlalchemy_database_url and sqlalchemy_database_url.startswith("sqlite"):
 else:
     engine = create_engine(
         sqlalchemy_database_url,
-        pool_pre_ping=True
+        pool_pre_ping=True,
+        pool_recycle=300,
     )
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)

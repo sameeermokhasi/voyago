@@ -1,7 +1,7 @@
 from pydantic import BaseModel, EmailStr, Field
 from typing import Optional, List
 from datetime import datetime
-from app.models import UserRole, RideStatus, VehicleType
+from app.models import UserRole, RideStatus, VehicleType, KYCStatus
 
 # User Schemas
 class UserBase(BaseModel):
@@ -10,7 +10,7 @@ class UserBase(BaseModel):
     phone: Optional[str] = None
 
 class UserCreate(UserBase):
-    password: str
+    password: str = Field(min_length=8)
     role: UserRole = UserRole.RIDER
 
 class UserLogin(BaseModel):
@@ -21,8 +21,6 @@ class OTPVerify(BaseModel):
     email: EmailStr
     otp: str
 
-
-
 class EmailOTP(BaseModel):
     email: EmailStr
 
@@ -32,7 +30,7 @@ class VerifyEmailOTP(BaseModel):
 
 # Driver Profile Schemas
 class DriverProfileCreate(BaseModel):
-    license_number: str
+    license_number: str = Field(min_length=4, max_length=32)
     vehicle_type: VehicleType = VehicleType.ECONOMY
     vehicle_model: Optional[str] = None
     vehicle_plate: Optional[str] = None
@@ -40,23 +38,22 @@ class DriverProfileCreate(BaseModel):
     city: str
 
 class DriverProfileUpdate(BaseModel):
+    # P0#3: aadhar_card_number REMOVED
     vehicle_type: Optional[VehicleType] = None
     vehicle_model: Optional[str] = None
     vehicle_plate: Optional[str] = None
     vehicle_color: Optional[str] = None
     license_number: Optional[str] = None
-    aadhar_card_number: Optional[str] = None
     city: Optional[str] = None
 
 class DriverProfileResponse(BaseModel):
     id: int
     user_id: int
     license_number: str
-    aadhar_card_number: Optional[str] = None
+    kyc_status: KYCStatus = KYCStatus.PENDING
     vehicle_type: VehicleType
     vehicle_model: Optional[str]
     vehicle_plate: Optional[str]
-
     vehicle_color: Optional[str]
     city: Optional[str]
     rating: float
@@ -64,7 +61,7 @@ class DriverProfileResponse(BaseModel):
     is_available: bool
     current_lat: Optional[float]
     current_lng: Optional[float]
-    
+
     class Config:
         from_attributes = True
 
@@ -78,7 +75,7 @@ class UserResponse(UserBase):
     address: Optional[str] = None
     created_at: Optional[datetime] = None
     driver_profile: Optional[DriverProfileResponse] = None
-    
+
     class Config:
         from_attributes = True
 
@@ -87,8 +84,13 @@ class DriverWithProfile(UserResponse):
 
 class Token(BaseModel):
     access_token: str
+    refresh_token: Optional[str] = None
     token_type: str = "bearer"
     user: UserResponse
+
+class WSTicketResponse(BaseModel):
+    ticket: str
+    expires_in: int
 
 class UserUpdate(BaseModel):
     name: Optional[str] = None
@@ -97,8 +99,8 @@ class UserUpdate(BaseModel):
     address: Optional[str] = None
     profile_picture: Optional[str] = None
 
-class WalletAdd(BaseModel):
-    amount: float = Field(gt=0, le=1000)
+# P0#2: WalletAdd removed (no direct balance mutation via REST)
+# Wallet credited only through verified payment webhooks
 
 class TransactionResponse(BaseModel):
     id: int
@@ -107,7 +109,34 @@ class TransactionResponse(BaseModel):
     type: str
     description: str
     created_at: datetime
-    
+
+    class Config:
+        from_attributes = True
+
+# Payment method schemas (P0#1: tokens only, never card numbers)
+class PaymentMethodResponse(BaseModel):
+    id: int
+    gateway: str
+    method_type: str
+    card_brand: Optional[str]
+    last4: Optional[str]
+    is_default: bool
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
+
+class WalletRechargeRequest(BaseModel):
+    amount: float = Field(gt=10.0, le=10000.0, description="INR amount between 10 and 10,000")
+
+class WalletEntryResponse(BaseModel):
+    id: int
+    amount: float
+    balance_after: float
+    description: str
+    reference_type: Optional[str]
+    created_at: datetime
+
     class Config:
         from_attributes = True
 
@@ -276,19 +305,3 @@ class AdminStats(BaseModel):
     active_rides: int
     completed_rides: int
     total_revenue: float
-
-# Saved Card Schemas
-class SavedCardCreate(BaseModel):
-    last4: str = Field(min_length=4, max_length=4)
-    brand: str
-    expiry_month: str
-    expiry_year: str
-    holder_name: str
-
-class SavedCardResponse(SavedCardCreate):
-    id: int
-    user_id: int
-    created_at: datetime
-    
-    class Config:
-        from_attributes = True

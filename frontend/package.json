@@ -12,6 +12,13 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@capacitor/android": "^6.2.0",
+    "@capacitor/cli": "^6.2.0",
+    "@capacitor/core": "^6.2.0",
+    "@capacitor/geolocation": "^6.0.2",
+    "@capacitor/ios": "^6.2.0",
+    "@capacitor/preferences": "^6.0.3",
+    "@capacitor/push-notifications": "^6.0.3",
     "@googlemaps/js-api-loader": "^1.16.2",
     "@react-three/drei": "^10.7.8",
     "@react-three/fiber": "^9.7.0",

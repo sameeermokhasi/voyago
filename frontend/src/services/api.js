@@ -120,18 +120,35 @@ export const userService = {
     return response.data
   },
 
-  async addCard(cardData) {
-    const response = await api.post('users/cards', cardData)
+  async getPaymentMethods() {
+    const response = await api.get('users/payment-methods')
     return response.data
   },
 
-  async getCards() {
-    const response = await api.get('users/cards')
+  async deletePaymentMethod(methodId) {
+    const response = await api.delete(`users/payment-methods/${methodId}`)
+    return response.data
+  },
+}
+
+export const paymentService = {
+  async createWalletOrder(amount) {
+    const response = await api.post('payments/wallet/order', { amount })
     return response.data
   },
 
-  async deleteCard(cardId) {
-    const response = await api.delete(`users/cards/${cardId}`)
+  async getWalletEntries() {
+    const response = await api.get('payments/wallet/entries')
+    return response.data
+  },
+
+  async attachPaymentMethod(payload) {
+    const response = await api.post('payments/payment-methods/attach', payload)
+    return response.data
+  },
+
+  async requestDriverPayout(amount) {
+    const response = await api.post('payments/driver/payout', { amount })
     return response.data
   },
 }

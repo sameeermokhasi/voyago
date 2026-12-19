@@ -1,45 +1,73 @@
-from fastapi import APIRouter, HTTPException, status
+"""
+Travel Buddy Agent Router (VOYO)
+P0#4 fix: requires authenticated active user + per-user daily quota + strict input bounds.
+"""
+from typing import Any, Dict, List, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
-from typing import Optional, List, Dict, Any
+
+from app.auth import get_current_active_user
+from app.models import User
+from app.redis_client import get_kv
 from app.services.travel_buddy_agent import travel_buddy_agent
 
 router = APIRouter()
 
+DAILY_AI_QUOTA = 10
+
+
 class TravelBuddyRequest(BaseModel):
-    city: str = Field(..., description="Destination city name, e.g., 'Goa', 'Paris', 'Tokyo'")
-    budget: float = Field(default=10000.0, description="Total budget amount")
-    days: Optional[int] = Field(default=3, description="Duration in days, e.g. 2, 3, 4, 5, 7")
-    currency: str = Field(default="INR", description="Currency symbol/code, e.g. 'INR', 'USD', 'EUR'")
-    travel_style: Optional[str] = Field(default="explorer", description="Travel vibe: 'explorer', 'foodie', 'relaxed', 'adventure'")
+    city: str = Field(..., min_length=2, max_length=64, description="Destination city name")
+    budget: float = Field(default=10000.0, ge=500.0, le=500000.0, description="Total budget amount")
+    days: int = Field(default=3, ge=1, le=14, description="Duration in days")
+    currency: str = Field(default="INR", pattern="^(INR|USD|EUR|GBP)$")
+    travel_style: str = Field(
+        default="explorer", pattern="^(explorer|foodie|relaxed|adventure)$"
+    )
+
 
 class TravelBuddyResponse(BaseModel):
     success: bool
     markdown: str
     steps: List[Dict[str, Any]]
     data: Dict[str, Any]
+    remaining_daily_quota: Optional[int] = None
+
 
 @router.post("/generate", response_model=TravelBuddyResponse, status_code=status.HTTP_200_OK)
-async def generate_travel_guide(request: TravelBuddyRequest):
-    """
-    Execute VOYO:
-    Autonomously searches for top 3 affordable restaurants, live weather forecast,
-    and local events happening this week, formatting the results into a clean structured document.
-    """
+async def generate_travel_guide(
+    request: TravelBuddyRequest,
+    current_user: User = Depends(get_current_active_user),
+):
+    """Execute VOYO concierge with auth + per-user daily quota."""
+    kv = get_kv()
+    quota_key = f"quota:travel_buddy:{current_user.id}"
+    count = kv.incr(quota_key)
+    if count == 1:
+        kv.expire(quota_key, 86400)
+    if count > DAILY_AI_QUOTA:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Daily AI concierge limit of {DAILY_AI_QUOTA} queries reached.",
+        )
+
     try:
         result = travel_buddy_agent.execute(
-            city=request.city,
+            city=request.city.strip(),
             budget=request.budget,
-            days=request.days or 3,
+            days=request.days,
             currency=request.currency,
-            travel_style=request.travel_style or "explorer"
+            travel_style=request.travel_style,
         )
+        result["remaining_daily_quota"] = max(0, DAILY_AI_QUOTA - count)
         return result
-    except Exception as e:
-        print(f"[TravelBuddy Error] Failed to generate travel guide: {e}")
+    except Exception:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to generate travel guide: {str(e)}"
+            detail="Failed to generate travel guide",
         )
+
 
 @router.get("/health")
 async def health_check():
@@ -51,6 +79,6 @@ async def health_check():
             "Weather Forecaster (Live Open-Meteo API)",
             "Top 3 Affordable Restaurants Radar",
             "Local Events & Happenings Radar",
-            "LangChain Markdown Synthesizer"
-        ]
+            "LangChain Markdown Synthesizer",
+        ],
     }

@@ -51,13 +51,21 @@ class User(Base):
     loyalty_points = relationship("LoyaltyPoints", back_populates="user", uselist=False)
     transactions = relationship("Transaction", back_populates="user")
 
+class KYCStatus(str, enum.Enum):
+    PENDING = "pending"
+    VERIFIED = "verified"
+    REJECTED = "rejected"
+
 class DriverProfile(Base):
     __tablename__ = "driver_profiles"
     
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(Integer, ForeignKey("users.id"), unique=True)
     license_number = Column(String, unique=True, nullable=False)
-    aadhar_card_number = Column(String, unique=True, nullable=True)
+    # P0#3: aadhar_card_number REMOVED — DPDP Act 2023 & Aadhaar Act §29 compliance
+    kyc_status = Column(Enum(KYCStatus), default=KYCStatus.PENDING, nullable=False)
+    kyc_reference_id = Column(String(128), nullable=True)  # vendor ref from DigiLocker/Setu
+    kyc_verified_at = Column(DateTime(timezone=True), nullable=True)
     vehicle_type = Column(Enum(VehicleType), default=VehicleType.ECONOMY)
     vehicle_model = Column(String, nullable=True)
     vehicle_plate = Column(String, nullable=True)
@@ -65,7 +73,7 @@ class DriverProfile(Base):
     city = Column(String, nullable=True)
     rating = Column(Float, default=5.0)
     total_rides = Column(Integer, default=0)
-    is_available = Column(Boolean, default=True)
+    is_available = Column(Boolean, default=False)
     current_lat = Column(Float, nullable=True)
     current_lng = Column(Float, nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
@@ -224,20 +232,73 @@ class Message(Base):
     receiver = relationship("User", foreign_keys=[receiver_id])
     ride = relationship("Ride")
 
-class SavedCard(Base):
-    __tablename__ = "saved_cards"
-    
+# P0#1: SavedCard REMOVED — PCI-DSS SAQ-A. Card data never stored.
+# Replaced with PaymentMethod storing gateway tokens only.
+class PaymentMethod(Base):
+    """PCI-DSS SAQ-A compliant: stores gateway tokens, never PAN/CVV."""
+    __tablename__ = "payment_methods"
+
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
-    last4 = Column(String, nullable=False)
-    brand = Column(String, nullable=False)
-    expiry_month = Column(String, nullable=False)
-    expiry_year = Column(String, nullable=False)
-    holder_name = Column(String, nullable=False)
+    gateway = Column(String(32), default="razorpay", nullable=False)
+    gateway_customer_id = Column(String(128), nullable=False)
+    gateway_token = Column(String(128), unique=True, nullable=False)
+    method_type = Column(String(32), nullable=False)  # card | upi | mandate
+    card_brand = Column(String(32), nullable=True)   # Visa / Mastercard / RuPay
+    last4 = Column(String(4), nullable=True)
+    is_default = Column(Boolean, default=False, nullable=False)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
-    
-    # Relationships
-    user = relationship("User", back_populates="saved_cards")
 
-# Update User model to include relationship
-User.saved_cards = relationship("SavedCard", back_populates="user", cascade="all, delete-orphan")
+    user = relationship("User", back_populates="payment_methods")
+
+# Wallet double-entry ledger (immutable; balances derived from entries)
+class WalletEntry(Base):
+    __tablename__ = "wallet_entries"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    amount = Column(Float, nullable=False)              # positive=credit, negative=debit
+    balance_after = Column(Float, nullable=False)
+    description = Column(String(256), nullable=False)
+    reference_type = Column(String(64), nullable=True) # ride|vacation|recharge|payout
+    reference_id = Column(String(128), nullable=True)  # idempotency key / ride_id
+    gateway_payment_id = Column(String(128), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+    user = relationship("User", back_populates="wallet_entries")
+
+# RefreshToken table for rotating token auth
+class RefreshToken(Base):
+    __tablename__ = "refresh_tokens"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    token_hash = Column(String(128), unique=True, nullable=False)
+    device_id = Column(String(128), nullable=True)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    revoked = Column(Boolean, default=False, nullable=False)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+    user = relationship("User")
+
+# PaymentOrder — tracks gateway checkout before webhook confirmation
+class PaymentOrder(Base):
+    __tablename__ = "payment_orders"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    gateway_order_id = Column(String(128), unique=True, nullable=False)
+    idempotency_key = Column(String(128), unique=True, nullable=False)
+    amount = Column(Float, nullable=False)
+    currency = Column(String(8), default="INR")
+    purpose = Column(String(64), nullable=False)  # wallet_recharge|ride_payment
+    reference_id = Column(Integer, nullable=True)  # ride_id or vacation_id
+    status = Column(String(32), default="created")  # created|paid|failed|refunded
+    gateway_payment_id = Column(String(128), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), onupdate=func.now())
+
+    user = relationship("User")
+
+User.payment_methods = relationship("PaymentMethod", back_populates="user", cascade="all, delete-orphan")
+User.wallet_entries = relationship("WalletEntry", back_populates="user", cascade="all, delete-orphan")

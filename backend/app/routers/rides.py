@@ -391,6 +391,24 @@ async def get_rides(
         raise HTTPException(status_code=500, detail=f"Internal Server Error: {str(e)}")
 
 
+@router.get("/{ride_id}", response_model=RideResponse)
+async def get_ride_by_id(
+    ride_id: int,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db)
+):
+    """Get single ride with strict object-level authorization (IDOR guard)."""
+    ride = db.query(Ride).filter(Ride.id == ride_id).first()
+    if not ride:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ride not found")
+
+    is_admin = current_user.role == UserRole.ADMIN
+    is_participant = ride.rider_id == current_user.id or ride.driver_id == current_user.id
+    if not is_admin and not is_participant:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to view this ride")
+    return ride
+
+
 @router.post("/{ride_id}/rate", response_model=RideResponse)
 async def rate_ride(
     ride_id: int,
@@ -399,107 +417,59 @@ async def rate_ride(
     db: Session = Depends(get_db)
 ):
     """Rate a completed ride"""
-    import os
-    
-    # helper for logging
-    def log_debug(msg):
-        with open("rating_debug.log", "a") as f:
-            f.write(f"{datetime.now()}: {msg}\n")
-            
-    log_debug(f"=== RATING RIDE {ride_id} ===")
-    log_debug(f"User: {current_user.id} ({current_user.role})")
-    log_debug(f"Data: {rating_data}")
-    
     ride = db.query(Ride).filter(Ride.id == ride_id).first()
-    
+
     if not ride:
-        log_debug("Ride not found")
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Ride not found"
         )
-    
-    log_debug(f"Ride found. Rider ID: {ride.rider_id}, Status: {ride.status}")
-    
-    # Robust ID comparison
-    if str(ride.rider_id) != str(current_user.id):
-        log_debug(f"Authorization failed. Rider ID: {ride.rider_id}, User ID: {current_user.id}")
+
+    # IDOR fix: only the actual rider can rate
+    if ride.rider_id != current_user.id:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Not authorized to rate this ride"
         )
-    
-    current_status = str(ride.status).lower()
+
+    current_status = ride.status.value.lower() if hasattr(ride.status, "value") else str(ride.status).lower()
     expected = RideStatus.COMPLETED.value.lower()
-    
-    if current_status != expected:
-        log_debug(f"Invalid status: {ride.status} (Expected: {RideStatus.COMPLETED.value})")
-        # Double check if it's just a casing issue or different enum representation
-        if "completed" not in current_status:
-             raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Can only rate completed rides (Current: {ride.status})"
-            )
-    
+
+    if current_status != expected and "completed" not in current_status:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Can only rate completed rides (Current: {current_status})"
+        )
+
     try:
-        ride.rating = int(str(rating_data.rating))
+        ride.rating = int(rating_data.rating)
         ride.feedback = rating_data.feedback
-        log_debug(f"Rating updated in object: {ride.rating}")
-        
-        # Update driver rating
+
         if ride.driver_id is not None:
             driver_profile = db.query(DriverProfile).filter(
                 DriverProfile.user_id == ride.driver_id
             ).first()
             if driver_profile:
-                # Commit ride rating first so it's included in the query
                 db.commit()
                 db.refresh(ride)
-                
-                # Now calculate average
-                total_rated_rides = db.query(Ride).filter(
-                    Ride.driver_id == ride.driver_id,
-                    Ride.rating != None
-                ).count()
-                
-                log_debug(f"Total rated rides for driver {ride.driver_id}: {total_rated_rides}")
-                
-                total_rating_sum = 0
+
                 ratings = db.query(Ride.rating).filter(
                     Ride.driver_id == ride.driver_id,
                     Ride.rating != None
                 ).all()
-                
-                for r in ratings:
-                    try:
-                        if r[0] is not None:
-                            total_rating_sum += int(r[0])
-                    except (ValueError, TypeError):
-                        pass
-                
-                avg_rating = total_rating_sum / total_rated_rides if total_rated_rides > 0 else 5.0
-                driver_profile.rating = float(str(round(avg_rating, 2)))
-                log_debug(f"Driver rating updated to {driver_profile.rating}")
-                
-            else:
-                 log_debug(f"Driver profile not found for user_id {ride.driver_id}")
-        else:
-             log_debug("No driver assigned to this ride")
-                
+                valid_ratings = [int(r[0]) for r in ratings if r[0] is not None]
+                avg_rating = sum(valid_ratings) / len(valid_ratings) if valid_ratings else 5.0
+                driver_profile.rating = round(float(avg_rating), 2)
+
         db.commit()
         db.refresh(ride)
-        log_debug("Successfully committed to DB")
         return ride
-        
+
     except Exception as e:
         db.rollback()
-        import traceback
-        error_trace = traceback.format_exc()
-        log_debug(f"EXCEPTION: {e}\n{error_trace}")
-        print(f"Failed to rate ride: {e}")
         raise HTTPException(
             status_code=500,
-            detail=f"Failed to submit rating: {str(e)}"
+            detail="Failed to submit rating"
         )
 
 @router.delete("/{ride_id}", status_code=status.HTTP_204_NO_CONTENT)

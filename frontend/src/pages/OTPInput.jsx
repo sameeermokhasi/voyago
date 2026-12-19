@@ -66,7 +66,7 @@ export default function OTPInput() {
 
         try {
             const data = await authService.verifyOTP(email, otpString)
-            login(data.access_token, data.user)
+            await login(data.access_token, data.user, data.refresh_token || null)
 
             const role = data.user.role
             if (role === 'rider') navigate('/rider')

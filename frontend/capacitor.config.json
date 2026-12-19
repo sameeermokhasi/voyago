@@ -1,0 +1,37 @@
+{
+  "appId": "in.voyago.app",
+  "appName": "Voyago",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "https",
+    "hostname": "app.voyago.in",
+    "allowNavigation": ["api.voyago.in", "*.openstreetmap.org", "*.open-meteo.com"]
+  },
+  "plugins": {
+    "PushNotifications": {
+      "presentationOptions": ["badge", "sound", "alert"]
+    },
+    "Geolocation": {
+      "permissions": {
+        "android": {
+          "foreground": "ACCESS_FINE_LOCATION",
+          "background": "ACCESS_BACKGROUND_LOCATION"
+        }
+      }
+    },
+    "Preferences": {
+      "group": "in.voyago.secure"
+    }
+  },
+  "ios": {
+    "contentInset": "always",
+    "scrollEnabled": true,
+    "backgroundColor": "#0f0f0f",
+    "limitsNavigationsToAppBoundDomains": true
+  },
+  "android": {
+    "backgroundColor": "#0f0f0f",
+    "useLegacyBridge": false,
+    "allowMixedContent": false
+  }
+}
