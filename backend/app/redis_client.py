@@ -1,8 +1,11 @@
 """
 Unified KV / rate-limit / ticket store helper.
-- Production (DEBUG=false): ALWAYS requires Redis (fails fast if unreachable).
-- Local dev / tests (DEBUG=true): uses Redis if reachable, otherwise falls back
-  to a thread-safe in-memory TTL store so local dev works without a Redis daemon.
+- Uses Redis whenever REDIS_URL is configured and reachable.
+- If Redis is unreachable (e.g., local dev or single-worker free-tier Render
+  before REDIS_URL is linked), logs a loud warning and falls back to a
+  thread-safe in-memory TTL store so single-worker deployments stay online
+  while still enforcing rate limits, lockouts, OTP limits, and single-use WS tickets.
+  NOTE: Multi-worker / multi-instance deployments MUST link a shared Redis (e.g. Upstash).
 """
 import logging
 import threading
@@ -109,7 +112,7 @@ _lock = threading.Lock()
 def _safe_redis_target(url: str) -> str:
     """Return scheme://host:port without ever exposing credentials."""
     try:
-        parsed = urlparse(url)
+        parsed = urlparse((url or "").strip())
         return f"{parsed.scheme}://{parsed.hostname}:{parsed.port or 6379}"
     except Exception:
         return "<invalid-url>"
@@ -120,8 +123,16 @@ def is_redis_available() -> bool:
     with _lock:
         if _redis_available is not None:
             return _redis_available
+        url = (settings.redis_url or "").strip()
+        if not url:
+            _redis_available = False
+            print(
+                "--- WARNING: REDIS_URL not set; using single-process in-memory fallback. "
+                "Link Upstash REDIS_URL for shared state across restarts/workers. ---",
+                flush=True,
+            )
+            return False
         try:
-            url = (settings.redis_url or "").strip()
             client = sync_redis.from_url(
                 url,
                 decode_responses=True,
@@ -130,19 +141,23 @@ def is_redis_available() -> bool:
             )
             client.ping()
             _redis_available = True
-            logger.info("Redis connected at %s", _safe_redis_target(url))
+            print(f"--- REDIS CONNECTED ({_safe_redis_target(url)}) ---", flush=True)
         except Exception as exc:
             _redis_available = False
             print(
-                f"--- REDIS CHECK FAILED ({_safe_redis_target(settings.redis_url)}): "
-                f"{type(exc).__name__}: {exc} ---",
+                f"--- WARNING: REDIS UNREACHABLE ({_safe_redis_target(url)}): "
+                f"{type(exc).__name__}: {exc}. Falling back to single-process in-memory store. ---",
                 flush=True,
             )
         return _redis_available
 
 
+def redis_mode() -> str:
+    return "redis" if is_redis_available() else "in_memory_fallback"
+
+
 def get_kv():
-    """Return Redis client when available; in DEBUG mode fallback to memory."""
+    """Return Redis client when reachable; otherwise thread-safe in-memory fallback."""
     global _sync_client
     if is_redis_available():
         if _sync_client is None:
@@ -153,25 +168,13 @@ def get_kv():
                 socket_timeout=5,
             )
         return _sync_client
-
-    if settings.debug:
-        return _mem_fallback
-
-    raise RuntimeError(
-        f"Redis is required in production (DEBUG=false) but unreachable at "
-        f"{_safe_redis_target(settings.redis_url)}."
-    )
+    return _mem_fallback
 
 
 def get_limiter_storage_uri() -> str:
     if is_redis_available():
         return (settings.redis_url or "").strip()
-    if settings.debug:
-        return "memory://"
-    raise RuntimeError(
-        f"Redis is required for rate limiting in production "
-        f"(target: {_safe_redis_target(settings.redis_url)})."
-    )
+    return "memory://"
 
 
 def store_ws_ticket(ticket: str, user_id: int, ttl_seconds: int = 60):

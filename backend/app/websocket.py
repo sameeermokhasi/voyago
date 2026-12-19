@@ -1,8 +1,9 @@
 """
 Redis Pub/Sub WebSocket hub.
-P0#6: horizontal scalability via Redis Pub/Sub in production.
-P0#7: single-use ticket-based handshake — raw JWT never in URL.
-Local dev (DEBUG=true): cleanly falls back to in-memory delivery if Redis is down.
+- Uses Redis Pub/Sub whenever REDIS_URL is connected (multi-worker safe).
+- Falls back cleanly to single-process delivery + atomic in-memory tickets
+  when Redis is not yet linked (matches single-worker free-tier Render).
+- Single-use ticket-based handshake — raw JWT never exposed in URL.
 """
 import asyncio
 import json
@@ -33,23 +34,26 @@ class RedisConnectionManager:
         if is_redis_available():
             try:
                 self._redis = aioredis.from_url(
-                    settings.redis_url, encoding="utf-8", decode_responses=True
+                    (settings.redis_url or "").strip(),
+                    encoding="utf-8",
+                    decode_responses=True,
                 )
                 await self._redis.ping()
                 self._pubsub = self._redis.pubsub()
                 await self._pubsub.subscribe("voyago:broadcast")
                 self._reader_task = asyncio.create_task(self._reader())
                 self._use_redis = True
-                logger.info("WebSocket hub running with Redis Pub/Sub")
+                print("--- WEBSOCKET HUB: REDIS PUB/SUB ACTIVE ---", flush=True)
                 return
             except Exception as exc:
-                logger.warning("Redis Pub/Sub init failed: %s", exc)
+                print(
+                    f"--- WARNING: REDIS PUB/SUB INIT FAILED ({type(exc).__name__}: {exc}); "
+                    "using single-process WebSocket hub ---",
+                    flush=True,
+                )
 
-        if settings.debug:
-            self._use_redis = False
-            logger.warning("DEBUG mode: WebSocket hub running in single-process memory mode")
-        else:
-            raise RuntimeError("Redis Pub/Sub is required in production (DEBUG=false).")
+        self._use_redis = False
+        print("--- WEBSOCKET HUB: SINGLE-PROCESS IN-MEMORY FALLBACK ACTIVE ---", flush=True)
 
     async def shutdown(self):
         if self._reader_task:
@@ -104,9 +108,7 @@ class RedisConnectionManager:
         if self._use_redis and self._redis:
             raw = await self._redis.getdel(f"{TICKET_PREFIX}{ticket}")
             return int(raw) if raw is not None else None
-        if settings.debug:
-            return consume_ws_ticket_memory(ticket)
-        return None
+        return consume_ws_ticket_memory(ticket)
 
     async def connect(self, websocket: WebSocket, user_id: int) -> bool:
         await websocket.accept()

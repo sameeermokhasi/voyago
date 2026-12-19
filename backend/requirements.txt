@@ -18,5 +18,3 @@ requests>=2.32.0
 slowapi>=0.1.9
 # Phase 2: Payments
 razorpay>=1.4.1
-# AI (lightweight — only langchain-core is optionally imported)
-langchain-core>=0.3.0

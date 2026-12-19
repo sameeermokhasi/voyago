@@ -16,9 +16,11 @@ from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
 
+from sqlalchemy import inspect, text
+
 from app.config import settings
 from app.database import Base, engine
-from app.redis_client import get_limiter_storage_uri
+from app.redis_client import get_limiter_storage_uri, redis_mode
 from app.routers import (
     admin,
     auth,
@@ -40,9 +42,61 @@ limiter = Limiter(key_func=get_remote_address, storage_uri=get_limiter_storage_u
 ALLOWED_ORIGINS = [o.strip().rstrip("/") for o in settings.allowed_origins.split(",") if o.strip()]
 
 
+def _ensure_schema_columns():
+    """
+    Idempotently add new columns missing on pre-existing DBs (e.g. Supabase)
+    when Render starts uvicorn directly without running `alembic upgrade head`.
+    """
+    try:
+        inspector = inspect(engine)
+        if "driver_profiles" not in inspector.get_table_names():
+            return
+        cols = {c["name"] for c in inspector.get_columns("driver_profiles")}
+        is_pg = engine.dialect.name == "postgresql"
+        with engine.begin() as conn:
+            if "kyc_status" not in cols:
+                if is_pg:
+                    conn.execute(text(
+                        "DO $$ BEGIN "
+                        "CREATE TYPE kycstatus AS ENUM ('PENDING', 'VERIFIED', 'REJECTED'); "
+                        "EXCEPTION WHEN duplicate_object THEN NULL; "
+                        "END $$;"
+                    ))
+                    conn.execute(text(
+                        "ALTER TABLE driver_profiles "
+                        "ADD COLUMN IF NOT EXISTS kyc_status kycstatus NOT NULL DEFAULT 'PENDING'"
+                    ))
+                else:
+                    conn.execute(text(
+                        "ALTER TABLE driver_profiles "
+                        "ADD COLUMN kyc_status VARCHAR(32) NOT NULL DEFAULT 'pending'"
+                    ))
+            if "kyc_reference_id" not in cols:
+                stmt = (
+                    "ALTER TABLE driver_profiles ADD COLUMN IF NOT EXISTS kyc_reference_id VARCHAR(128)"
+                    if is_pg
+                    else "ALTER TABLE driver_profiles ADD COLUMN kyc_reference_id VARCHAR(128)"
+                )
+                conn.execute(text(stmt))
+            if "kyc_verified_at" not in cols:
+                col_type = "TIMESTAMPTZ" if is_pg else "DATETIME"
+                stmt = (
+                    f"ALTER TABLE driver_profiles ADD COLUMN IF NOT EXISTS kyc_verified_at {col_type}"
+                    if is_pg
+                    else f"ALTER TABLE driver_profiles ADD COLUMN kyc_verified_at {col_type}"
+                )
+                conn.execute(text(stmt))
+    except Exception as exc:
+        print(f"--- SCHEMA CHECK WARNING: {type(exc).__name__}: {exc} ---", flush=True)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    Base.metadata.create_all(bind=engine)
+    try:
+        Base.metadata.create_all(bind=engine)
+        _ensure_schema_columns()
+    except Exception as exc:
+        print(f"--- DB INIT WARNING: {type(exc).__name__}: {exc} ---", flush=True)
     await manager.initialize()
     yield
     await manager.shutdown()
@@ -112,7 +166,7 @@ app.include_router(travel_stream.router)
 
 @app.get("/health")
 async def health():
-    return {"status": "ok"}
+    return {"status": "ok", "redis": redis_mode()}
 
 
 @app.get("/ping")
