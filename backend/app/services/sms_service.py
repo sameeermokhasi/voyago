@@ -21,20 +21,54 @@ def send_sms_otp(phone_e164: str, otp: str) -> dict:
     digits_10 = phone_e164.replace("+91", "").replace("+", "")
 
     if provider == "fast2sms" and settings.fast2sms_api_key:
+        route = (settings.fast2sms_route or "otp").strip().lower()
+        if route == "q":
+            payload = {
+                "route": "q",
+                "message": f"Your Voyago verification code is {otp}. Valid for 5 minutes. Do not share.",
+                "language": "english",
+                "numbers": digits_10,
+            }
+        elif route == "dlt":
+            payload = {
+                "route": "dlt",
+                "sender_id": settings.fast2sms_sender_id,
+                "message": settings.fast2sms_message_id,
+                "variables_values": otp,
+                "numbers": digits_10,
+            }
+        else:
+            payload = {
+                "route": "otp",
+                "variables_values": otp,
+                "numbers": digits_10,
+            }
+
         try:
             resp = requests.post(
                 "https://www.fast2sms.com/dev/bulkV2",
-                headers={"authorization": settings.fast2sms_api_key},
-                json={
-                    "route": "otp",
-                    "variables_values": otp,
-                    "numbers": digits_10,
+                headers={
+                    "authorization": settings.fast2sms_api_key,
+                    "Content-Type": "application/json",
                 },
+                json=payload,
                 timeout=10,
             )
-            if resp.status_code != 200 or not resp.json().get("return", False):
-                raise RuntimeError(f"Fast2SMS status={resp.status_code}")
+            data = {}
+            try:
+                data = resp.json()
+            except ValueError:
+                pass
+            if resp.status_code != 200 or not data.get("return", False):
+                provider_msg = str(data.get("message") or f"HTTP {resp.status_code}")
+                print(f"--- SMS ERROR (fast2sms route={route}): {provider_msg} ---", flush=True)
+                raise HTTPException(
+                    status_code=502,
+                    detail=f"Fast2SMS rejected OTP send: {provider_msg}",
+                )
             return {"demo_mode": False, "provider": "fast2sms"}
+        except HTTPException:
+            raise
         except Exception as exc:
             print(f"--- SMS ERROR (fast2sms): {type(exc).__name__} ---", flush=True)
             raise HTTPException(status_code=502, detail="Failed to send OTP SMS. Please try again.")

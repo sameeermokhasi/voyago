@@ -14,6 +14,9 @@ class Settings(BaseSettings):
     # SMS OTP Settings (no Gmail/SMTP used)
     sms_provider: str = ""  # "fast2sms" | "msg91" | "2factor"
     fast2sms_api_key: str = ""
+    fast2sms_route: str = "otp"  # "otp" | "q" | "dlt"
+    fast2sms_sender_id: str = ""
+    fast2sms_message_id: str = ""
     msg91_auth_key: str = ""
     msg91_template_id: str = ""
     twofactor_api_key: str = ""
