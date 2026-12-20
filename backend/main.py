@@ -42,67 +42,81 @@ limiter = Limiter(key_func=get_remote_address, storage_uri=get_limiter_storage_u
 ALLOWED_ORIGINS = [o.strip().rstrip("/") for o in settings.allowed_origins.split(",") if o.strip()]
 
 
+def _run_ddl(sql: str, label: str):
+    """Run a single DDL statement in its own transaction so one failure never rolls back others."""
+    try:
+        with engine.begin() as conn:
+            conn.execute(text(sql))
+    except Exception as exc:
+        print(f"--- SCHEMA STEP SKIPPED ({label}): {type(exc).__name__}: {exc} ---", flush=True)
+
+
 def _ensure_schema_columns():
     """
-    Idempotently add new columns missing on pre-existing DBs (e.g. Supabase)
-    when Render starts uvicorn directly without running `alembic upgrade head`.
+    Idempotently add new columns / relax legacy constraints on pre-existing DBs
+    (e.g. Supabase) when Render starts uvicorn directly without `alembic upgrade head`.
+    Each statement runs independently so legacy duplicate rows never block column migrations.
     """
     try:
         inspector = inspect(engine)
         tables = set(inspector.get_table_names())
         is_pg = engine.dialect.name == "postgresql"
-        with engine.begin() as conn:
-            if "users" in tables:
-                user_cols = {c["name"] for c in inspector.get_columns("users")}
-                if "age" not in user_cols:
-                    stmt = (
-                        "ALTER TABLE users ADD COLUMN IF NOT EXISTS age INTEGER"
-                        if is_pg
-                        else "ALTER TABLE users ADD COLUMN age INTEGER"
-                    )
-                    conn.execute(text(stmt))
-                if is_pg:
-                    conn.execute(text("ALTER TABLE users ALTER COLUMN email DROP NOT NULL"))
-                    conn.execute(text("ALTER TABLE users ALTER COLUMN password DROP NOT NULL"))
-                    conn.execute(text(
-                        "CREATE UNIQUE INDEX IF NOT EXISTS ix_users_phone_unique "
-                        "ON users (phone) WHERE phone IS NOT NULL"
-                    ))
-            if "driver_profiles" not in tables:
-                return
+
+        if "users" in tables:
+            user_cols = {c["name"] for c in inspector.get_columns("users")}
+            if "age" not in user_cols:
+                _run_ddl(
+                    "ALTER TABLE users ADD COLUMN IF NOT EXISTS age INTEGER"
+                    if is_pg
+                    else "ALTER TABLE users ADD COLUMN age INTEGER",
+                    "users.age",
+                )
+            if is_pg:
+                _run_ddl("ALTER TABLE users ALTER COLUMN email DROP NOT NULL", "users.email nullable")
+                _run_ddl("ALTER TABLE users ALTER COLUMN password DROP NOT NULL", "users.password nullable")
+                _run_ddl(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS ix_users_phone_unique "
+                    "ON users (phone) WHERE phone IS NOT NULL AND phone <> ''",
+                    "users.phone unique index",
+                )
+
+        if "driver_profiles" in tables:
             cols = {c["name"] for c in inspector.get_columns("driver_profiles")}
             if "kyc_status" not in cols:
                 if is_pg:
-                    conn.execute(text(
+                    _run_ddl(
                         "DO $$ BEGIN "
                         "CREATE TYPE kycstatus AS ENUM ('PENDING', 'VERIFIED', 'REJECTED'); "
                         "EXCEPTION WHEN duplicate_object THEN NULL; "
-                        "END $$;"
-                    ))
-                    conn.execute(text(
+                        "END $$;",
+                        "kycstatus enum",
+                    )
+                    _run_ddl(
                         "ALTER TABLE driver_profiles "
-                        "ADD COLUMN IF NOT EXISTS kyc_status kycstatus NOT NULL DEFAULT 'PENDING'"
-                    ))
+                        "ADD COLUMN IF NOT EXISTS kyc_status kycstatus NOT NULL DEFAULT 'PENDING'",
+                        "driver_profiles.kyc_status",
+                    )
                 else:
-                    conn.execute(text(
+                    _run_ddl(
                         "ALTER TABLE driver_profiles "
-                        "ADD COLUMN kyc_status VARCHAR(32) NOT NULL DEFAULT 'pending'"
-                    ))
+                        "ADD COLUMN kyc_status VARCHAR(32) NOT NULL DEFAULT 'pending'",
+                        "driver_profiles.kyc_status",
+                    )
             if "kyc_reference_id" not in cols:
-                stmt = (
+                _run_ddl(
                     "ALTER TABLE driver_profiles ADD COLUMN IF NOT EXISTS kyc_reference_id VARCHAR(128)"
                     if is_pg
-                    else "ALTER TABLE driver_profiles ADD COLUMN kyc_reference_id VARCHAR(128)"
+                    else "ALTER TABLE driver_profiles ADD COLUMN kyc_reference_id VARCHAR(128)",
+                    "driver_profiles.kyc_reference_id",
                 )
-                conn.execute(text(stmt))
             if "kyc_verified_at" not in cols:
                 col_type = "TIMESTAMPTZ" if is_pg else "DATETIME"
-                stmt = (
+                _run_ddl(
                     f"ALTER TABLE driver_profiles ADD COLUMN IF NOT EXISTS kyc_verified_at {col_type}"
                     if is_pg
-                    else f"ALTER TABLE driver_profiles ADD COLUMN kyc_verified_at {col_type}"
+                    else f"ALTER TABLE driver_profiles ADD COLUMN kyc_verified_at {col_type}",
+                    "driver_profiles.kyc_verified_at",
                 )
-                conn.execute(text(stmt))
     except Exception as exc:
         print(f"--- SCHEMA CHECK WARNING: {type(exc).__name__}: {exc} ---", flush=True)
 
