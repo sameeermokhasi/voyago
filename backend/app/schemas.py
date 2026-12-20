@@ -1,32 +1,49 @@
-from pydantic import BaseModel, EmailStr, Field
-from typing import Optional, List
+from pydantic import BaseModel, ConfigDict, Field
+from typing import Literal, Optional, List
 from datetime import datetime
 from app.models import UserRole, RideStatus, VehicleType, KYCStatus
 
-# User Schemas
+# ── Passwordless Phone + 4-Digit OTP Auth Schemas (zero email / password) ────
+
 class UserBase(BaseModel):
-    email: EmailStr
-    name: str
+    name: str = Field(min_length=2, max_length=100)
     phone: Optional[str] = None
+    age: Optional[int] = Field(default=None, ge=18, le=100)
 
-class UserCreate(UserBase):
-    password: str = Field(min_length=8)
-    role: UserRole = UserRole.RIDER
+class SendOTPRequest(BaseModel):
+    phone: str = Field(min_length=10, max_length=16)
+    purpose: Literal["login", "register_rider", "register_driver"] = "login"
 
-class UserLogin(BaseModel):
-    email: EmailStr
-    password: str
+class SendOTPResponse(BaseModel):
+    message: str
+    phone: str
+    expires_in: int
+    cooldown: int
+    demo_mode: bool = False
+    demo_otp: Optional[str] = None
 
 class OTPVerify(BaseModel):
-    email: EmailStr
-    otp: str
+    phone: str = Field(min_length=10, max_length=16)
+    otp: str = Field(pattern=r"^\d{4}$")
 
-class EmailOTP(BaseModel):
-    email: EmailStr
+class RiderRegisterRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(min_length=2, max_length=100)
+    age: int = Field(ge=18, le=100)
+    phone: str = Field(min_length=10, max_length=16)
+    otp: str = Field(pattern=r"^\d{4}$")
 
-class VerifyEmailOTP(BaseModel):
-    email: EmailStr
-    otp: str
+class DriverRegisterRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(min_length=2, max_length=100)
+    phone: str = Field(min_length=10, max_length=16)
+    otp: str = Field(pattern=r"^\d{4}$")
+    vehicle_type: VehicleType = VehicleType.ECONOMY
+    city: str = Field(min_length=2, max_length=60)
+    vehicle_plate: str = Field(min_length=4, max_length=20)
+    license_number: str = Field(min_length=4, max_length=32)
+    vehicle_model: Optional[str] = None
+    vehicle_color: Optional[str] = None
 
 # Driver Profile Schemas
 class DriverProfileCreate(BaseModel):
@@ -38,7 +55,6 @@ class DriverProfileCreate(BaseModel):
     city: str
 
 class DriverProfileUpdate(BaseModel):
-    # P0#3: aadhar_card_number REMOVED
     vehicle_type: Optional[VehicleType] = None
     vehicle_model: Optional[str] = None
     vehicle_plate: Optional[str] = None
@@ -116,8 +132,8 @@ class WSTicketResponse(BaseModel):
     expires_in: int
 
 class UserUpdate(BaseModel):
-    name: Optional[str] = None
-    email: Optional[EmailStr] = None
+    name: Optional[str] = Field(default=None, min_length=2, max_length=100)
+    age: Optional[int] = Field(default=None, ge=18, le=100)
     phone: Optional[str] = None
     address: Optional[str] = None
     profile_picture: Optional[str] = None

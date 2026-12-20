@@ -54,7 +54,6 @@ CITY_ALIASES = {
     "udaipur": "udaipur",
 }
 
-_KNOWN_CANONICAL_CITIES: Set[str] = set(CITY_ALIASES.values())
 _GENERIC_LOCATION_WORDS: Set[str] = {
     "road", "main", "cross", "street", "lane", "city", "north", "south",
     "east", "west", "india", "airport", "hotel", "near", "layout", "nagar",
@@ -69,35 +68,46 @@ def calculate_fare(distance_km: float, vehicle_type: str) -> float:
         "economy": 50,
         "premium": 100,
         "suv": 120,
-        "luxury": 200
+        "luxury": 200,
     }
-    
     per_km_rate = {
         "economy": 10,
         "premium": 15,
         "suv": 18,
-        "luxury": 25
+        "luxury": 25,
     }
-    
     base = base_fare.get(vehicle_type, 50)
     rate = per_km_rate.get(vehicle_type, 10)
-    
     return base + (distance_km * rate)
 
 
 def calculate_distance(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
     """Calculate distance between two coordinates using Haversine formula"""
-    R = 6371  # Earth's radius in kilometers
-    
+    R = 6371
     lat1_rad = math.radians(lat1)
     lat2_rad = math.radians(lat2)
     delta_lat = math.radians(lat2 - lat1)
     delta_lng = math.radians(lng2 - lng1)
-    
-    a = math.sin(delta_lat/2)**2 + math.cos(lat1_rad) * math.cos(lat2_rad) * math.sin(delta_lng/2)**2
-    c = 2 * math.atan2(math.sqrt(a), math.sqrt(1-a))
-    
+    a = (
+        math.sin(delta_lat / 2) ** 2
+        + math.cos(lat1_rad) * math.cos(lat2_rad) * math.sin(delta_lng / 2) ** 2
+    )
+    c = 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a))
     return R * c
+
+
+def normalize_phone(raw_phone: Optional[str]) -> str:
+    """Normalize Indian mobile number to +91XXXXXXXXXX format."""
+    if not raw_phone:
+        raise ValueError("Phone number is required")
+    digits = re.sub(r"\D", "", str(raw_phone))
+    if len(digits) == 12 and digits.startswith("91"):
+        digits = digits[2:]
+    elif len(digits) == 11 and digits.startswith("0"):
+        digits = digits[1:]
+    if len(digits) != 10 or digits[0] not in "6789":
+        raise ValueError("Enter a valid 10-digit Indian mobile number")
+    return f"+91{digits}"
 
 
 def normalize_vehicle_type(vehicle_type) -> str:
@@ -180,10 +190,11 @@ def is_driver_eligible_for_ride(
     d_lng = driver_profile.current_lng
 
     if has_valid_coords(d_lat, d_lng) and has_valid_coords(pickup_lat, pickup_lng):
-        distance = calculate_distance(float(d_lat), float(d_lng), float(pickup_lat), float(pickup_lng))
+        distance = calculate_distance(
+            float(d_lat), float(d_lng), float(pickup_lat), float(pickup_lng)
+        )
         return distance <= radius_km
 
-    # GPS missing on either side -> require strict normalized city match
     return cities_match(driver_profile.city, pickup_address)
 
 
@@ -200,7 +211,6 @@ def is_driver_eligible_for_vacation(driver_profile, vacation) -> bool:
     if driver_profile.city:
         return cities_match(driver_profile.city, vacation.destination)
 
-    # Only if driver has no city string saved, match by GPS proximity to destination city center
     if has_valid_coords(driver_profile.current_lat, driver_profile.current_lng):
         dest_cities = extract_canonical_cities(vacation.destination)
         for city_key in dest_cities:

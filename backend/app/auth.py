@@ -19,31 +19,35 @@ try:
 except AttributeError:
     pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto", bcrypt__backends=["bcrypt"])
 
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="api/auth/login")
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl="api/auth/verify-otp")
 
-ACCESS_TOKEN_EXPIRE_MINUTES = 15      # P0: short-lived (was 1440)
+ACCESS_TOKEN_EXPIRE_MINUTES = 15
 REFRESH_TOKEN_EXPIRE_DAYS = 30
 
-# ── Password ──────────────────────────────────────────────────────────────────
+# ── Legacy Password Helpers (kept only for backward-compat scripts/tests) ────
 
-def verify_password(plain: str, hashed: str) -> bool:
+def verify_password(plain: str, hashed: Optional[str]) -> bool:
+    if not hashed:
+        return False
     return pwd_context.verify(plain, hashed)
 
 def get_password_hash(password: str) -> str:
     return pwd_context.hash(password)
 
-# ── OTP helpers (P0#8: hashed, never plaintext) ───────────────────────────────
+# ── 4-Digit OTP Helpers (CSPRNG + salted & peppered SHA-256) ─────────────────
 
-def generate_secure_otp(length: int = 6) -> str:
-    return "".join(secrets.choice("0123456789") for _ in range(length))
+def generate_secure_otp(length: int = 4) -> str:
+    return str(secrets.randbelow(10 ** length)).zfill(length)
 
 def hash_otp(otp: str, salt: str) -> str:
-    return hashlib.sha256(f"{otp}{salt}".encode()).hexdigest()
+    # Pepper with server secret_key so leaked KV dumps cannot brute-force 4-digit codes offline
+    material = f"{settings.secret_key}:{otp}:{salt}".encode("utf-8")
+    return hashlib.sha256(material).hexdigest()
 
 def verify_otp_hash(entered: str, stored_hash: str, salt: str) -> bool:
     return secrets.compare_digest(hash_otp(entered, salt), stored_hash)
 
-# ── JWT access token ──────────────────────────────────────────────────────────
+# ── JWT access token (subject is user.id; zero email exposure) ───────────────
 
 def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -> str:
     to_encode = data.copy()
@@ -62,7 +66,6 @@ def decode_access_token(token: str) -> Optional[dict]:
 # ── Refresh tokens (stored hashed) ───────────────────────────────────────────
 
 def create_refresh_token() -> str:
-    """Return raw (unhashed) refresh token; caller stores hash in DB."""
     return secrets.token_urlsafe(64)
 
 def hash_refresh_token(raw: str) -> str:
@@ -81,7 +84,6 @@ def store_refresh_token(db: Session, user_id: int, raw_token: str, device_id: Op
     return rt
 
 def rotate_refresh_token(db: Session, old_raw: str, user_id: int, device_id: Optional[str] = None):
-    """Revoke old token, issue a new one (rotation). Returns raw new token."""
     old_hash = hash_refresh_token(old_raw)
     old_rt = db.query(RefreshToken).filter(
         RefreshToken.user_id == user_id,
@@ -114,10 +116,20 @@ def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(
     payload = decode_access_token(token)
     if not payload:
         raise exc
-    email: str = payload.get("sub")
-    if not email:
+    sub = payload.get("sub")
+    if not sub:
         raise exc
-    user = db.query(User).filter(User.email == email).first()
+
+    sub_str = str(sub).strip()
+    user = None
+    if sub_str.isdigit():
+        user = db.query(User).filter(User.id == int(sub_str)).first()
+    elif sub_str.startswith("+"):
+        user = db.query(User).filter(User.phone == sub_str).first()
+    else:
+        # Backward compatibility only for already-issued pre-migration tokens
+        user = db.query(User).filter(User.email == sub_str).first()
+
     if not user:
         raise exc
     return user
@@ -128,7 +140,6 @@ def get_current_active_user(current_user: User = Depends(get_current_user)) -> U
     return current_user
 
 def require_roles(*roles):
-    """Dependency factory: require_roles('admin') or require_roles('rider','driver')"""
     def checker(current_user: User = Depends(get_current_active_user)) -> User:
         user_role = current_user.role.value if hasattr(current_user.role, "value") else str(current_user.role)
         if user_role not in [r.value if hasattr(r, "value") else r for r in roles]:

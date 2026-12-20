@@ -430,7 +430,7 @@ async def confirm_vacation(
 ):
     """Confirm a vacation booking (driver action)"""
     # Debug logging
-    print(f"DEBUG: confirm_vacation user={current_user.email}, role={current_user.role}, type={type(current_user.role)}")
+    print(f"DEBUG: confirm_vacation user_id={current_user.id}, role={current_user.role}, type={type(current_user.role)}")
     
     # Check if user is driver or admin
     # Robust role check
@@ -440,7 +440,7 @@ async def confirm_vacation(
     else:
         user_role = str(user_role).lower()
         
-    print(f"DEBUG: confirm_vacation user={current_user.email}, role={user_role}")
+    print(f"DEBUG: confirm_vacation user_id={current_user.id}, role={user_role}")
     
     # Check if user is driver or admin
     if user_role not in [UserRole.DRIVER.value, UserRole.ADMIN.value]:

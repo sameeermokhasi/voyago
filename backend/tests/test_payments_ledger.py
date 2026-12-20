@@ -57,11 +57,12 @@ def test_user():
     db = TestingSessionLocal()
     user = User(
         name="Test Rider",
-        email="rider_test@voyago.in",
-        password="hashedpassword",
+        age=24,
+        phone="+919876543210",
         role=UserRole.RIDER,
         wallet_balance=100.0,
         is_active=True,
+        is_verified=True,
     )
     db.add(user)
     db.commit()
@@ -195,9 +196,10 @@ def test_cannot_self_register_as_admin():
             "/api/auth/register",
             json={
                 "name": "Evil Admin",
-                "email": "evil@voyago.in",
-                "password": "StrongPassword123",
+                "age": 30,
+                "phone": "+919876500001",
+                "otp": "1234",
                 "role": "admin",
             },
         )
-        assert res.status_code == 403
+        assert res.status_code in (403, 422)

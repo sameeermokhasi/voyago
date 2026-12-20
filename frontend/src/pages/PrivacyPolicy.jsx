@@ -22,7 +22,7 @@ export default function PrivacyPolicy() {
                     <div className="space-y-6 text-gray-300">
                         <h2 className="text-xl font-bold text-white mt-8">1. Information We Collect</h2>
                         <ul className="list-disc pl-6 space-y-3">
-                            <li><strong>Personal Information:</strong> Name, email, phone number, and profile picture provided during registration.</li>
+                            <li><strong>Personal Information:</strong> Full name, age (riders), verified phone number, vehicle/licence details (drivers), and optional profile picture.</li>
                             <li><strong>Location Data:</strong> We collect precise or approximate location data from your mobile device.</li>
                             <li><strong>Transaction Data:</strong> Details of transactions related to your use of our services.</li>
                         </ul>
@@ -48,7 +48,7 @@ export default function PrivacyPolicy() {
 
                     <div className="mt-12 pt-8 border-t border-dark-600">
                         <p className="text-gray-500 text-sm">
-                            If you have any questions about this Privacy Policy, please contact us: <a href="mailto:privacy@voyago.com" className="text-primary-500 hover:underline">privacy@voyago.com</a>
+                            If you have any questions about this Privacy Policy, please reach us via in-app Voyago Support inside your dashboard.
                         </p>
                     </div>
                 </div>

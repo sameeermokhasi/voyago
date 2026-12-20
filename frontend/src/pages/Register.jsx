@@ -1,103 +1,150 @@
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { Car, User, Mail, Lock, Phone, AlertCircle } from 'lucide-react'
+import {
+  Car, User, Phone, AlertCircle, Calendar, CreditCard, MapPin, ShieldCheck, ArrowLeft, Sparkles,
+} from 'lucide-react'
 import { authService } from '../services/api'
 import { useAuthStore } from '../store/authStore'
+import { toast } from '../store/toastStore'
+import OtpFourBoxes from '../components/OtpFourBoxes'
+
+const extractError = (err, fallback) => {
+  const detail = err?.response?.data?.detail
+  if (typeof detail === 'string') return detail
+  if (Array.isArray(detail)) return detail.map((e) => e.msg || JSON.stringify(e)).join(', ')
+  return err?.message || fallback
+}
+
+const CITIES = ['Bangalore', 'Goa', 'Hubli', 'Mumbai', 'Delhi', 'Hyderabad', 'Chennai', 'Kolkata', 'Mysuru', 'Mangaluru']
 
 export default function Register() {
   const [formData, setFormData] = useState({
-    name: '',
-    email: '',
-    phone: '',
-    password: '',
-    confirmPassword: '',
     role: 'rider',
-    // Driver specific fields
+    // Rider fields: full name, age, phone
+    name: '',
+    age: '',
+    phone: '',
+    // Driver extra fields: vehicle type, city, car num, licence num
     vehicle_type: 'economy',
-    vehicle_model: '',
+    city: '',
     vehicle_plate: '',
-    vehicle_color: '',
     license_number: '',
-    city: ''
   })
+  const [step, setStep] = useState('details') // 'details' | 'otp'
+  const [otp, setOtp] = useState('')
+  const [demoOtp, setDemoOtp] = useState(null)
+  const [cooldown, setCooldown] = useState(0)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
 
   const navigate = useNavigate()
   const login = useAuthStore((state) => state.login)
 
+  useEffect(() => {
+    if (cooldown <= 0) return
+    const timer = setTimeout(() => setCooldown((c) => c - 1), 1000)
+    return () => clearTimeout(timer)
+  }, [cooldown])
+
+  const normalizedDigits = formData.phone.replace(/\D/g, '').slice(0, 10)
+
   const handleChange = (e) => {
-    setFormData({ ...formData, [e.target.name]: e.target.value })
+    const { name, value } = e.target
+    setFormData((prev) => ({
+      ...prev,
+      [name]:
+        name === 'vehicle_plate' || name === 'license_number'
+          ? value.toUpperCase()
+          : name === 'phone'
+            ? value.replace(/\D/g, '').slice(0, 10)
+            : value,
+    }))
+    if (error) setError('')
   }
 
-  const handleSubmit = async (e) => {
-    e.preventDefault()
-    setError('')
+  const validateDetails = () => {
+    if (formData.name.trim().length < 2) return 'Please enter your full name.'
+    if (normalizedDigits.length !== 10 || !'6789'.includes(normalizedDigits[0])) {
+      return 'Enter a valid 10-digit Indian mobile number.'
+    }
+    if (formData.role === 'rider') {
+      const ageNum = Number(formData.age)
+      if (!Number.isInteger(ageNum) || ageNum < 18 || ageNum > 100) {
+        return 'Age must be between 18 and 100.'
+      }
+    } else {
+      if (!formData.city) return 'Please select your city.'
+      if (formData.vehicle_plate.trim().length < 4) return 'Please enter your car number.'
+      if (formData.license_number.trim().length < 4) return 'Please enter your licence number.'
+    }
+    return null
+  }
 
-    if (formData.password !== formData.confirmPassword) {
-      setError('Passwords do not match')
+  const handleSendOtp = async (e) => {
+    e?.preventDefault()
+    const validationErr = validateDetails()
+    if (validationErr) {
+      setError(validationErr)
       return
     }
 
-    if (formData.password.length < 8) {
-      setError('Password must be at least 8 characters long')
+    setError('')
+    setLoading(true)
+    try {
+      const purpose = formData.role === 'driver' ? 'register_driver' : 'register_rider'
+      const res = await authService.sendOTP(normalizedDigits, purpose)
+      setStep('otp')
+      setOtp('')
+      setCooldown(res.cooldown || 60)
+      if (res.demo_mode && res.demo_otp) {
+        setDemoOtp(res.demo_otp)
+        toast.info(`Test OTP ready (SMS provider not yet connected): ${res.demo_otp}`, 'Demo OTP')
+      } else {
+        setDemoOtp(null)
+        toast.success(`4-digit OTP sent to +91 ${normalizedDigits}`, 'Verify Phone')
+      }
+    } catch (err) {
+      setError(extractError(err, 'Failed to send OTP. Please try again.'))
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const handleVerifyAndRegister = async (codeOverride) => {
+    const code = (typeof codeOverride === 'string' ? codeOverride : otp).replace(/\D/g, '')
+    setError('')
+    if (code.length !== 4) {
+      setError('Please enter all 4 digits of your OTP.')
       return
     }
 
     setLoading(true)
-
     try {
-      let data;
-
+      let data
       if (formData.role === 'driver') {
-        data = await authService.registerDriver(
-          {
-            name: formData.name,
-            email: formData.email,
-            phone: formData.phone,
-            password: formData.password,
-            role: 'driver'
-          },
-          {
-            license_number: formData.license_number || `LIC${Math.floor(Math.random() * 1000000)}`,
-            vehicle_type: formData.vehicle_type,
-            vehicle_model: formData.vehicle_model || 'Generic',
-            vehicle_plate: formData.vehicle_plate,
-            vehicle_color: formData.vehicle_color || 'White',
-            city: formData.city
-          }
-        )
+        data = await authService.registerDriver({
+          name: formData.name.trim(),
+          phone: normalizedDigits,
+          otp: code,
+          vehicle_type: formData.vehicle_type,
+          city: formData.city,
+          vehicle_plate: formData.vehicle_plate.trim(),
+          license_number: formData.license_number.trim(),
+        })
       } else {
-        data = await authService.register({
-          name: formData.name,
-          email: formData.email,
-          phone: formData.phone,
-          password: formData.password,
-          role: 'rider'
+        data = await authService.registerRider({
+          name: formData.name.trim(),
+          age: Number(formData.age),
+          phone: normalizedDigits,
+          otp: code,
         })
       }
 
-      const role = data.user.role;
       await login(data.access_token, data.user, data.refresh_token || null)
-      if (role === 'driver') navigate('/driver')
-      else navigate('/rider')
+      toast.success(`Welcome to Voyago, ${data.user.name}!`, 'Account Verified')
+      navigate(data.user.role === 'driver' ? '/driver' : '/rider')
     } catch (err) {
-      console.error('Registration Error Details:', err)
-      let errorMessage = 'Registration failed. Please try again.'
-      if (err.response?.data?.detail) {
-        if (typeof err.response.data.detail === 'string') {
-          errorMessage = err.response.data.detail
-        } else if (Array.isArray(err.response.data.detail)) {
-          errorMessage = err.response.data.detail.map(e => e.msg || JSON.stringify(e)).join(', ')
-        } else if (typeof err.response.data.detail === 'object') {
-          errorMessage = JSON.stringify(err.response.data.detail)
-        }
-      } else if (err.response?.data?.message) {
-        errorMessage = err.response.data.message
-      } else if (err.message) {
-        errorMessage = `${err.message}. Please ensure the backend server is running.`
-      }
-      setError(errorMessage)
+      setError(extractError(err, 'Registration failed. Please try again.'))
     } finally {
       setLoading(false)
     }
@@ -105,8 +152,7 @@ export default function Register() {
 
   return (
     <div className="min-h-screen flex items-center justify-center bg-black py-12 px-4 relative overflow-hidden">
-      {/* Background Effects */}
-      <div className="absolute inset-0 bg-[radial-gradient(circle_at_center,_var(--tw-gradient-stops))] from-primary-900/10 via-black to-black"></div>
+      <div className="absolute inset-0 bg-[radial-gradient(circle_at_center,_var(--tw-gradient-stops))] from-primary-900/10 via-black to-black" />
 
       <div className="max-w-md w-full relative z-10">
         <div className="text-center mb-8">
@@ -116,217 +162,284 @@ export default function Register() {
             </div>
             <span className="ml-3 text-2xl font-bold text-white tracking-tight">Voyago</span>
           </Link>
-          <h2 className="text-3xl font-bold text-white mb-2">Create Account</h2>
-          <p className="text-gray-400">Join Voyago and start your journey</p>
+          <h2 className="text-3xl font-bold text-white mb-2">
+            {step === 'details' ? 'Create Account' : 'Confirm Phone Number'}
+          </h2>
+          <p className="text-gray-400">
+            {step === 'details'
+              ? 'Phone verified — no password or email required'
+              : `Enter the 4-digit OTP sent to +91 ${normalizedDigits}`}
+          </p>
         </div>
 
-        <div className="bg-dark-800 rounded-2xl shadow-2xl p-8 border border-dark-700 backdrop-blur-sm">
+        <div className="bg-dark-800/95 rounded-3xl shadow-2xl p-8 border border-dark-700 backdrop-blur-xl">
           {error && (
-            <div className="mb-6 p-4 bg-red-900/20 border border-red-900/50 rounded-lg flex items-start">
-              <AlertCircle className="w-5 h-5 text-red-500 mr-2 mt-0.5" />
+            <div className="mb-6 p-3.5 bg-red-900/20 border border-red-900/50 rounded-xl flex items-start gap-2.5">
+              <AlertCircle className="w-5 h-5 text-red-500 shrink-0 mt-0.5" />
               <p className="text-red-400 text-sm">{error}</p>
             </div>
           )}
 
-          <form onSubmit={handleSubmit} className="space-y-5">
-            {/* Role Selection */}
-            <div className="grid grid-cols-2 gap-4 mb-6">
+          {demoOtp && step === 'otp' && (
+            <div className="mb-5 rounded-xl border border-amber-400/35 bg-amber-500/10 p-3 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs text-amber-200">
+                <Sparkles className="w-4 h-4 text-amber-400 shrink-0" />
+                <span>
+                  Test mode OTP (SMS credits not linked): <strong className="tracking-widest text-white">{demoOtp}</strong>
+                </span>
+              </div>
               <button
                 type="button"
-                onClick={() => setFormData({ ...formData, role: 'rider' })}
-                className={`py-3 px-4 rounded-lg font-semibold transition-all duration-200 ${formData.role === 'rider'
-                  ? 'bg-primary-500 text-black shadow-lg'
-                  : 'bg-dark-900 text-gray-400 hover:bg-dark-700'
-                  }`}
+                onClick={() => {
+                  setOtp(demoOtp)
+                  setError('')
+                }}
+                className="text-[11px] font-bold text-amber-300 hover:text-white underline shrink-0"
               >
-                Rider
-              </button>
-              <button
-                type="button"
-                onClick={() => setFormData({ ...formData, role: 'driver' })}
-                className={`py-3 px-4 rounded-lg font-semibold transition-all duration-200 ${formData.role === 'driver'
-                  ? 'bg-primary-500 text-black shadow-lg'
-                  : 'bg-dark-900 text-gray-400 hover:bg-dark-700'
-                  }`}
-              >
-                Driver
+                Autofill
               </button>
             </div>
+          )}
 
-            {/* Driver Specific Fields */}
-            {formData.role === 'driver' && (
-              <div className="space-y-4 p-4 bg-dark-900/50 rounded-lg border border-dark-600 mb-6">
-                <h3 className="text-lg font-semibold text-white mb-2">Vehicle Details</h3>
+          {step === 'details' ? (
+            <form onSubmit={handleSendOtp} className="space-y-5">
+              {/* Role Selection */}
+              <div className="grid grid-cols-2 gap-3 p-1 bg-dark-900 rounded-xl border border-dark-700">
+                <button
+                  type="button"
+                  onClick={() => setFormData((p) => ({ ...p, role: 'rider' }))}
+                  className={`py-2.5 px-4 rounded-lg font-bold transition-all ${
+                    formData.role === 'rider'
+                      ? 'bg-primary-500 text-black shadow-lg'
+                      : 'text-gray-400 hover:text-white'
+                  }`}
+                >
+                  Rider
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFormData((p) => ({ ...p, role: 'driver' }))}
+                  className={`py-2.5 px-4 rounded-lg font-bold transition-all ${
+                    formData.role === 'driver'
+                      ? 'bg-primary-500 text-black shadow-lg'
+                      : 'text-gray-400 hover:text-white'
+                  }`}
+                >
+                  Driver
+                </button>
+              </div>
 
-                <div>
-                  <label className="block text-sm font-medium text-gray-300 mb-2">Vehicle Type</label>
-                  <select
-                    name="vehicle_type"
-                    value={formData.vehicle_type}
-                    onChange={handleChange}
-                    className="input-field bg-dark-800 border-dark-600 focus:border-primary-500 w-full"
-                  >
-                    <option value="economy">Economy (4 Seater)</option>
-                    <option value="suv">SUV (6-7 Seater)</option>
-                    <option value="luxury">Luxury (Premium)</option>
-                  </select>
-                </div>
+              {formData.role === 'driver' && (
+                <div className="space-y-4 p-4 bg-dark-900/60 rounded-2xl border border-dark-600">
+                  <h3 className="text-sm font-bold uppercase tracking-wider text-primary-400">
+                    Vehicle & Licence Details
+                  </h3>
 
-                <div>
-                  <label className="block text-sm font-medium text-gray-300 mb-2">City</label>
-                  <select
-                    name="city"
-                    value={formData.city}
-                    onChange={handleChange}
-                    className="input-field bg-dark-800 border-dark-600 focus:border-primary-500 w-full"
-                    required={formData.role === 'driver'}
-                  >
-                    <option value="">Select City</option>
-                    <option value="Bangalore">Bangalore</option>
-                    <option value="Hubli">Hubli</option>
-                    <option value="Goa">Goa</option>
-                    <option value="Mumbai">Mumbai</option>
-                    <option value="Delhi">Delhi</option>
-                    <option value="Hyderabad">Hyderabad</option>
-                    <option value="Chennai">Chennai</option>
-                    <option value="Kolkata">Kolkata</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-sm font-medium text-gray-300 mb-2">Car Number (e.g., KA01M3532)</label>
-                  <div className="relative group">
-                    <Car className="absolute left-3 top-3.5 w-5 h-5 text-gray-500 group-focus-within:text-primary-500 transition-colors" />
-                    <input
-                      type="text"
-                      name="vehicle_plate"
-                      value={formData.vehicle_plate}
-                      onChange={(e) => setFormData({ ...formData, vehicle_plate: e.target.value.toUpperCase() })}
-                      className="input-field pl-10 bg-dark-800 border-dark-600 focus:border-primary-500"
-                      placeholder="Enter vehicle number"
-                      required={formData.role === 'driver'}
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-sm font-medium text-gray-300 mb-2">License Number</label>
-                  <div className="relative group">
-                    <User className="absolute left-3 top-3.5 w-5 h-5 text-gray-500 group-focus-within:text-primary-500 transition-colors" />
-                    <input
-                      type="text"
-                      name="license_number"
-                      value={formData.license_number}
+                  <div>
+                    <label className="block text-sm font-medium text-gray-300 mb-1.5">Vehicle Type</label>
+                    <select
+                      name="vehicle_type"
+                      value={formData.vehicle_type}
                       onChange={handleChange}
-                      className="input-field pl-10 bg-dark-800 border-dark-600 focus:border-primary-500"
-                      placeholder="Enter license number"
-                      required={formData.role === 'driver'}
+                      className="input-field bg-dark-800 border-dark-600 focus:border-primary-500 w-full"
+                    >
+                      <option value="economy">Economy (4 Seater)</option>
+                      <option value="suv">SUV (6-7 Seater)</option>
+                      <option value="luxury">Luxury (Premium)</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-sm font-medium text-gray-300 mb-1.5">City</label>
+                    <div className="relative">
+                      <MapPin className="absolute left-3 top-3.5 w-4 h-4 text-gray-500 pointer-events-none" />
+                      <select
+                        name="city"
+                        value={formData.city}
+                        onChange={handleChange}
+                        className="input-field pl-9 bg-dark-800 border-dark-600 focus:border-primary-500 w-full"
+                        required
+                      >
+                        <option value="">Select City</option>
+                        {CITIES.map((c) => (
+                          <option key={c} value={c}>{c}</option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-sm font-medium text-gray-300 mb-1.5">
+                      Car Number
+                    </label>
+                    <div className="relative">
+                      <Car className="absolute left-3 top-3.5 w-4 h-4 text-gray-500" />
+                      <input
+                        type="text"
+                        name="vehicle_plate"
+                        value={formData.vehicle_plate}
+                        onChange={handleChange}
+                        className="input-field pl-9 bg-dark-800 border-dark-600 focus:border-primary-500 uppercase"
+                        placeholder="e.g., KA01AB1234"
+                        required
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-sm font-medium text-gray-300 mb-1.5">
+                      Licence Number
+                    </label>
+                    <div className="relative">
+                      <CreditCard className="absolute left-3 top-3.5 w-4 h-4 text-gray-500" />
+                      <input
+                        type="text"
+                        name="license_number"
+                        value={formData.license_number}
+                        onChange={handleChange}
+                        className="input-field pl-9 bg-dark-800 border-dark-600 focus:border-primary-500 uppercase"
+                        placeholder="e.g., KA0120200012345"
+                        required
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              <div>
+                <label className="block text-sm font-medium text-gray-300 mb-1.5">Full Name</label>
+                <div className="relative">
+                  <User className="absolute left-3 top-3.5 w-4 h-4 text-gray-500" />
+                  <input
+                    type="text"
+                    name="name"
+                    value={formData.name}
+                    onChange={handleChange}
+                    className="input-field pl-9 bg-dark-900 border-dark-600 focus:border-primary-500"
+                    placeholder="Enter your full name"
+                    required
+                  />
+                </div>
+              </div>
+
+              {formData.role === 'rider' && (
+                <div>
+                  <label className="block text-sm font-medium text-gray-300 mb-1.5">Age</label>
+                  <div className="relative">
+                    <Calendar className="absolute left-3 top-3.5 w-4 h-4 text-gray-500" />
+                    <input
+                      type="number"
+                      name="age"
+                      min={18}
+                      max={100}
+                      value={formData.age}
+                      onChange={handleChange}
+                      className="input-field pl-9 bg-dark-900 border-dark-600 focus:border-primary-500"
+                      placeholder="Enter your age (18+)"
+                      required
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div>
+                <label className="block text-sm font-medium text-gray-300 mb-1.5">Phone Number</label>
+                <div className="flex items-center rounded-xl bg-dark-900 border border-dark-600 focus-within:border-primary-500 transition-colors overflow-hidden">
+                  <span className="px-3.5 py-3 text-sm font-bold text-gray-300 border-r border-dark-700 bg-dark-800/70 select-none">
+                    +91
+                  </span>
+                  <div className="relative flex-1">
+                    <Phone className="absolute left-3 top-3.5 w-4 h-4 text-gray-500" />
+                    <input
+                      type="tel"
+                      name="phone"
+                      inputMode="numeric"
+                      maxLength={10}
+                      value={normalizedDigits}
+                      onChange={handleChange}
+                      className="w-full bg-transparent pl-9 pr-4 py-3 text-white placeholder-gray-500 outline-none tracking-wider font-medium"
+                      placeholder="9876543210"
+                      required
                     />
                   </div>
                 </div>
               </div>
-            )}
 
-            <div>
-              <label className="block text-sm font-medium text-gray-300 mb-2">Full Name</label>
-              <div className="relative group">
-                <User className="absolute left-3 top-3.5 w-5 h-5 text-gray-500 group-focus-within:text-primary-500 transition-colors" />
-                <input
-                  type="text"
-                  name="name"
-                  value={formData.name}
-                  onChange={handleChange}
-                  className="input-field pl-10 bg-dark-900 border-dark-600 focus:border-primary-500"
-                  placeholder="Enter your name"
-                  required
-                />
-              </div>
-            </div>
+              <button
+                type="submit"
+                disabled={loading}
+                className="w-full btn-primary disabled:opacity-50 disabled:cursor-not-allowed text-lg py-3.5 rounded-xl font-bold"
+              >
+                {loading ? 'Sending OTP...' : 'Send 4-Digit OTP'}
+              </button>
 
-            <div>
-              <label className="block text-sm font-medium text-gray-300 mb-2">Email</label>
-              <div className="relative group">
-                <Mail className="absolute left-3 top-3.5 w-5 h-5 text-gray-500 group-focus-within:text-primary-500 transition-colors" />
-                <input
-                  type="email"
-                  name="email"
-                  value={formData.email}
-                  onChange={handleChange}
-                  className="input-field pl-10 bg-dark-900 border-dark-600 focus:border-primary-500"
-                  placeholder="Enter your email"
-                  required
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-sm font-medium text-gray-300 mb-2">Phone Number</label>
-              <div className="relative group">
-                <Phone className="absolute left-3 top-3.5 w-5 h-5 text-gray-500 group-focus-within:text-primary-500 transition-colors" />
-                <input
-                  type="tel"
-                  name="phone"
-                  value={formData.phone}
-                  onChange={handleChange}
-                  className="input-field pl-10 bg-dark-900 border-dark-600 focus:border-primary-500"
-                  placeholder="Enter your phone number"
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-sm font-medium text-gray-300 mb-2">Password</label>
-              <div className="relative group">
-                <Lock className="absolute left-3 top-3.5 w-5 h-5 text-gray-500 group-focus-within:text-primary-500 transition-colors" />
-                <input
-                  type="password"
-                  name="password"
-                  value={formData.password}
-                  onChange={handleChange}
-                  className="input-field pl-10 bg-dark-900 border-dark-600 focus:border-primary-500"
-                  placeholder="Create a password"
-                  required
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-sm font-medium text-gray-300 mb-2">Confirm Password</label>
-              <div className="relative group">
-                <Lock className="absolute left-3 top-3.5 w-5 h-5 text-gray-500 group-focus-within:text-primary-500 transition-colors" />
-                <input
-                  type="password"
-                  name="confirmPassword"
-                  value={formData.confirmPassword}
-                  onChange={handleChange}
-                  className="input-field pl-10 bg-dark-900 border-dark-600 focus:border-primary-500"
-                  placeholder="Confirm your password"
-                  required
-                />
-              </div>
-            </div>
-
-            <div className="flex items-center mt-2">
-              <input
-                id="terms"
-                name="terms"
-                type="checkbox"
-                required
-                className="h-4 w-4 text-primary-500 focus:ring-primary-500 border-dark-600 rounded bg-dark-900"
-              />
-              <label htmlFor="terms" className="ml-2 block text-xs text-gray-400">
-                I agree to the <Link to="/terms" target="_blank" rel="noopener noreferrer" className="text-primary-500 hover:underline">Terms of Service</Link> and <Link to="/policy" target="_blank" rel="noopener noreferrer" className="text-primary-500 hover:underline">Privacy Policy</Link>
-              </label>
-            </div>
-
-            <button
-              type="submit"
-              disabled={loading}
-              className="w-full btn-primary disabled:opacity-50 disabled:cursor-not-allowed text-lg py-3.5"
+              <p className="text-[11px] text-center text-gray-500">
+                By continuing, you agree to Voyago’s{' '}
+                <Link to="/terms" className="text-primary-400 hover:underline">Terms</Link> &amp;{' '}
+                <Link to="/policy" className="text-primary-400 hover:underline">Privacy Policy</Link>.
+              </p>
+            </form>
+          ) : (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault()
+                handleVerifyAndRegister()
+              }}
+              className="space-y-7"
             >
-              {loading ? 'Creating Account...' : 'Create Account'}
-            </button>
-          </form>
+              <div className="flex items-center justify-center gap-2 text-xs text-emerald-400 font-semibold">
+                <ShieldCheck className="w-4 h-4" />
+                <span>Confirm your phone with 4-digit OTP</span>
+              </div>
+
+              <OtpFourBoxes
+                value={otp}
+                onChange={(val) => {
+                  setOtp(val)
+                  if (error) setError('')
+                }}
+                onComplete={(code) => handleVerifyAndRegister(code)}
+                error={Boolean(error)}
+                disabled={loading}
+              />
+
+              <button
+                type="submit"
+                disabled={loading || otp.length !== 4}
+                className="w-full btn-primary disabled:opacity-50 disabled:cursor-not-allowed text-lg py-3.5 rounded-xl font-bold"
+              >
+                {loading
+                  ? 'Verifying...'
+                  : formData.role === 'driver'
+                    ? 'Verify & Create Driver Account'
+                    : 'Verify & Create Account'}
+              </button>
+
+              <div className="flex items-center justify-between text-sm pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStep('details')
+                    setOtp('')
+                    setError('')
+                    setDemoOtp(null)
+                  }}
+                  className="inline-flex items-center gap-1 text-gray-400 hover:text-white transition-colors"
+                >
+                  <ArrowLeft className="w-4 h-4" />
+                  Edit details
+                </button>
+                <button
+                  type="button"
+                  disabled={cooldown > 0 || loading}
+                  onClick={handleSendOtp}
+                  className="font-semibold text-primary-500 hover:text-primary-400 disabled:text-gray-500 disabled:cursor-not-allowed transition-colors"
+                >
+                  {cooldown > 0 ? `Resend in ${cooldown}s` : 'Resend OTP'}
+                </button>
+              </div>
+            </form>
+          )}
 
           <div className="mt-8 text-center">
             <p className="text-gray-400">

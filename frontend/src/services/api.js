@@ -1,43 +1,30 @@
 import api from '../lib/axios'
 
 export const authService = {
-  async register(data) {
-    const response = await api.post('auth/register', data)
+  async sendOTP(phone, purpose = 'login') {
+    const response = await api.post('auth/send-otp', { phone, purpose })
     return response.data
   },
 
-  async login(email, password) {
-    const formData = new FormData()
-    formData.append('username', email)
-    formData.append('password', password)
-
-    const response = await api.post('auth/login', formData, {
-      headers: { 'Content-Type': 'multipart/form-data' }
-    })
+  async verifyOTP(phone, otp) {
+    const response = await api.post('auth/verify-otp', { phone, otp })
     return response.data
   },
 
-
-
-  async verifyOTP(email, otp) {
-    const response = await api.post('auth/verify-otp', { email, otp })
+  async registerRider({ name, age, phone, otp }) {
+    const response = await api.post('auth/register', { name, age: Number(age), phone, otp })
     return response.data
   },
 
-  async sendEmailOTP(email) {
-    const response = await api.post('auth/send-email-otp', { email })
-    return response.data
-  },
-
-  async verifyEmailOTP(email, otp) {
-    const response = await api.post('auth/verify-email-otp', { email, otp })
-    return response.data
-  },
-
-  async registerDriver(userData, driverData) {
+  async registerDriver({ name, phone, otp, vehicle_type, city, vehicle_plate, license_number }) {
     const response = await api.post('auth/driver/register', {
-      user_data: userData,
-      driver_data: driverData
+      name,
+      phone,
+      otp,
+      vehicle_type,
+      city,
+      vehicle_plate,
+      license_number,
     })
     return response.data
   },

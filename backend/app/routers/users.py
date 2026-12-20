@@ -54,7 +54,7 @@ def get_current_user_debug(
     """Get current user with debug information"""
     print(f"=== USER DEBUG ===")
     print(f"User ID: {current_user.id}")
-    print(f"User Email: {current_user.email}")
+    print(f"User Phone: {current_user.phone}")
     print(f"User Role: {current_user.role}")
     print(f"User Role Type: {type(current_user.role)}")
     print(f"UserRole.DRIVER: {UserRole.DRIVER}")
@@ -292,18 +292,22 @@ def update_user_profile(
 ):
     """Update user profile"""
     if user_update.name is not None:
-        current_user.name = user_update.name
-    if user_update.email is not None:
-        # Check if email is taken
-        existing_user = db.query(User).filter(User.email == user_update.email).first()
+        current_user.name = user_update.name.strip()
+    if user_update.age is not None:
+        current_user.age = user_update.age
+    if user_update.phone is not None:
+        from app.utils import normalize_phone
+        try:
+            normalized = normalize_phone(user_update.phone)
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+        existing_user = db.query(User).filter(User.phone == normalized).first()
         if existing_user and existing_user.id != current_user.id:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Email already registered"
+                detail="Phone number already registered",
             )
-        current_user.email = user_update.email
-    if user_update.phone is not None:
-        current_user.phone = user_update.phone
+        current_user.phone = normalized
     if user_update.address is not None:
         current_user.address = user_update.address
     if user_update.profile_picture is not None:

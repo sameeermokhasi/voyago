@@ -49,11 +49,28 @@ def _ensure_schema_columns():
     """
     try:
         inspector = inspect(engine)
-        if "driver_profiles" not in inspector.get_table_names():
-            return
-        cols = {c["name"] for c in inspector.get_columns("driver_profiles")}
+        tables = set(inspector.get_table_names())
         is_pg = engine.dialect.name == "postgresql"
         with engine.begin() as conn:
+            if "users" in tables:
+                user_cols = {c["name"] for c in inspector.get_columns("users")}
+                if "age" not in user_cols:
+                    stmt = (
+                        "ALTER TABLE users ADD COLUMN IF NOT EXISTS age INTEGER"
+                        if is_pg
+                        else "ALTER TABLE users ADD COLUMN age INTEGER"
+                    )
+                    conn.execute(text(stmt))
+                if is_pg:
+                    conn.execute(text("ALTER TABLE users ALTER COLUMN email DROP NOT NULL"))
+                    conn.execute(text("ALTER TABLE users ALTER COLUMN password DROP NOT NULL"))
+                    conn.execute(text(
+                        "CREATE UNIQUE INDEX IF NOT EXISTS ix_users_phone_unique "
+                        "ON users (phone) WHERE phone IS NOT NULL"
+                    ))
+            if "driver_profiles" not in tables:
+                return
+            cols = {c["name"] for c in inspector.get_columns("driver_profiles")}
             if "kyc_status" not in cols:
                 if is_pg:
                     conn.execute(text(

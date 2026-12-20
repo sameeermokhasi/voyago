@@ -105,7 +105,6 @@ export default function Wallet() {
         order_id: order.razorpay_order_id,
         prefill: {
           name: user?.name || '',
-          email: user?.email || '',
           contact: user?.phone || '',
         },
         theme: { color: '#eab308' },

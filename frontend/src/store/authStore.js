@@ -1,7 +1,7 @@
 /**
  * Unified authStore:
+ * - Passwordless Phone + 4-digit OTP auth (zero email/password)
  * - Uses secureStore (Keychain/Keystore on native, sessionStorage on web)
- * - Supports BOTH login(accessToken, user, refreshToken) AND loginWithCredentials(email, password)
  * - Restores checkAuth() for Profile / Wallet refresh
  * - Exposes token & _accessToken consistently
  */
@@ -56,14 +56,7 @@ export const useAuthStore = create((set, get) => ({
     return user;
   },
 
-  loginWithCredentials: async (email, password) => {
-    const params = new URLSearchParams({ username: email, password });
-    const { data } = await api.post('auth/login', params, {
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    });
-    await get().login(data.access_token, data.user, data.refresh_token || null);
-    return data;
-  },
+  // Legacy loginWithCredentials removed — Voyago uses Phone + 4-digit OTP exclusively
 
   checkAuth: async () => {
     const token = get()._accessToken || (await secureStore.getAccessToken());

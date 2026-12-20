@@ -11,12 +11,15 @@ class Settings(BaseSettings):
     allowed_origins: str = "http://localhost:5173,http://localhost:5000,http://localhost:6001,http://localhost:7001"
     debug: bool = False
 
-    # Email Settings (SMTP)
-    email_host: str = "smtp.gmail.com"
-    email_port: int = 587
-    email_username: str = ""
-    email_password: str = ""
-    email_from: str = "noreply@voyago.com"
+    # SMS OTP Settings (no Gmail/SMTP used)
+    sms_provider: str = ""  # "fast2sms" | "msg91" | "2factor"
+    fast2sms_api_key: str = ""
+    msg91_auth_key: str = ""
+    msg91_template_id: str = ""
+    twofactor_api_key: str = ""
+    # Explicit opt-in ONLY for closed free beta / local dev before SMS credits are added.
+    # MUST be false in public production with real users/money.
+    allow_demo_otp: bool = False
 
     # Razorpay (Phase 2)
     razorpay_key_id: str = ""

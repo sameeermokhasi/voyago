@@ -28,9 +28,10 @@ class User(Base):
     
     id = Column(Integer, primary_key=True, index=True)
     name = Column(String, nullable=False)
-    email = Column(String, unique=True, index=True, nullable=False)
-    phone = Column(String, nullable=True)
-    password = Column(String, nullable=False)
+    age = Column(Integer, nullable=True)
+    email = Column(String, unique=True, index=True, nullable=True)  # Legacy nullable column (unused)
+    phone = Column(String, unique=True, index=True, nullable=True)
+    password = Column(String, nullable=True)  # Unused in passwordless Phone+OTP auth
     role = Column(Enum(UserRole), nullable=False, default=UserRole.RIDER)
     is_active = Column(Boolean, default=True)
     is_verified = Column(Boolean, default=False)

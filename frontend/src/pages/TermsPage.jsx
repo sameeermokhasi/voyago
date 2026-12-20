@@ -29,7 +29,7 @@ export default function TermsPage() {
                         <h2 className="text-xl font-bold text-white mt-8">2. User Accounts</h2>
                         <ul className="list-disc pl-6 space-y-3">
                             <li>You must be at least 18 years old to create an account used for ride-hailing functionality.</li>
-                            <li>You are responsible for safeguarding the password that you use to access the Service.</li>
+                            <li>You are responsible for keeping your mobile device and 4-digit OTP codes private and secure.</li>
                         </ul>
 
                         <h2 className="text-xl font-bold text-white mt-8">3. Services & Ride Booking</h2>
@@ -52,7 +52,7 @@ export default function TermsPage() {
 
                     <div className="mt-12 pt-8 border-t border-dark-600">
                         <p className="text-gray-500 text-sm">
-                            Contact us at <a href="mailto:sameermokhasi022@gmail.com" className="text-primary-500 hover:underline">sameermokhasi022@gmail.com</a>
+                            Need help? Reach us through in-app Voyago Support chat inside your dashboard.
                         </p>
                     </div>
                 </div>

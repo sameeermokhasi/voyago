@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { useAuthStore } from '../store/authStore';
-import { User, Mail, Phone, MapPin, CreditCard, Shield, Camera, Car } from 'lucide-react';
+import { User, Phone, MapPin, CreditCard, Shield, Camera, Car, Calendar, CheckCircle2 } from 'lucide-react';
 import api from '../lib/axios';
 
 export default function Profile() {
@@ -8,7 +8,7 @@ export default function Profile() {
     const [isEditing, setIsEditing] = useState(false);
     const [formData, setFormData] = useState({
         name: '',
-        email: '',
+        age: '',
         phone: '',
         address: '',
         license_number: '', // For drivers
@@ -23,7 +23,7 @@ export default function Profile() {
         if (user) {
             setFormData({
                 name: user.name || '',
-                email: user.email || '',
+                age: user.age ?? '',
                 phone: user.phone || '',
                 address: user.address || '',
                 license_number: user.driver_profile?.license_number || '',
@@ -76,12 +76,15 @@ export default function Profile() {
         setMessage({ type: '', text: '' });
 
         try {
-            await api.put('users/me', {
+            const payload = {
                 name: formData.name,
-                email: formData.email,
                 phone: formData.phone,
                 address: formData.address
-            });
+            };
+            if (!isDriver && formData.age !== '') {
+                payload.age = Number(formData.age);
+            }
+            await api.put('users/me', payload);
 
             if (isDriver) {
                 await api.put('users/me/driver', {
@@ -191,20 +194,24 @@ export default function Profile() {
                                         </div>
                                     </div>
 
-                                    <div>
-                                        <label className="block text-sm font-medium text-gray-300 mb-2">Email Address</label>
-                                        <div className="relative">
-                                            <Mail className="absolute left-3 top-3 w-5 h-5 text-gray-400" />
-                                            <input
-                                                type="email"
-                                                name="email"
-                                                value={formData.email}
-                                                onChange={handleChange}
-                                                disabled={!isEditing}
-                                                className="w-full pl-10 pr-4 py-2 border border-dark-600 rounded-lg focus:ring-2 focus:ring-primary-500 focus:border-primary-500 disabled:bg-dark-900 disabled:text-gray-500 bg-dark-800 text-white"
-                                            />
+                                    {!isDriver && (
+                                        <div>
+                                            <label className="block text-sm font-medium text-gray-300 mb-2">Age</label>
+                                            <div className="relative">
+                                                <Calendar className="absolute left-3 top-3 w-5 h-5 text-gray-400" />
+                                                <input
+                                                    type="number"
+                                                    name="age"
+                                                    min={18}
+                                                    max={100}
+                                                    value={formData.age}
+                                                    onChange={handleChange}
+                                                    disabled={!isEditing}
+                                                    className="w-full pl-10 pr-4 py-2 border border-dark-600 rounded-lg focus:ring-2 focus:ring-primary-500 focus:border-primary-500 disabled:bg-dark-900 disabled:text-gray-500 bg-dark-800 text-white"
+                                                />
+                                            </div>
                                         </div>
-                                    </div>
+                                    )}
 
                                     <div>
                                         <label className="block text-sm font-medium text-gray-300 mb-2">Phone Number</label>
@@ -342,16 +349,15 @@ export default function Profile() {
                                 )}
 
                                 <div className="border-t border-dark-700 pt-6">
-                                    <h3 className="text-lg font-bold mb-4">Security</h3>
-                                    <div>
-                                        <label className="block text-sm font-medium text-gray-300 mb-2">Password (hashed)</label>
-                                        <input
-                                            type="password"
-                                            value="********"
-                                            disabled={true}
-                                            className="w-full px-4 py-2 border border-dark-600 rounded-lg bg-dark-900 text-gray-500"
-                                        />
-                                        <p className="text-xs text-gray-500 mt-1">To change your password, please contact support.</p>
+                                    <h3 className="text-lg font-bold mb-3">Security</h3>
+                                    <div className="flex items-center gap-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-4">
+                                        <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />
+                                        <div>
+                                            <p className="text-sm font-semibold text-white">Passwordless Phone + 4-Digit OTP</p>
+                                            <p className="text-xs text-gray-400 mt-0.5">
+                                                Your account is secured via one-time verification codes sent to your registered mobile number. No password stored.
+                                            </p>
+                                        </div>
                                     </div>
                                 </div>
 
