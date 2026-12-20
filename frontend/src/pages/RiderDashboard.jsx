@@ -10,6 +10,8 @@ import ChatWindow from '../components/ChatWindow' // Import ChatWindow
 import RateRideModal from '../components/RateRideModal'
 import AIChatbot from '../components/AIChatbot'
 import MotionEaseOverlay from '../components/MotionEaseOverlay'
+import VoyagerConnectedModal from '../components/VoyagerConnectedModal'
+import { toast } from '../store/toastStore'
 
 export default function RiderDashboard() {
   const [rides, setRides] = useState([])
@@ -22,7 +24,10 @@ export default function RiderDashboard() {
   const [rideToRate, setRideToRate] = useState(null)
   const [showSafetyAlert, setShowSafetyAlert] = useState(false) // NEW: Safety Alert State
   const [showMotionEase, setShowMotionEase] = useState(false) // NEW: Motion Ease State
+  const [connectedPopup, setConnectedPopup] = useState({ open: false, driverInfo: null })
   const alertAcknowledged = useRef(false) // Track if alert has been seen
+  const prevRideStatusRef = useRef({})
+  const celebratedRideIdsRef = useRef(new Set())
   const inFlightRef = useRef(false)
   const [error, setError] = useState(null)
   const { user, logout } = useAuthStore()
@@ -52,11 +57,17 @@ export default function RiderDashboard() {
     return () => clearInterval(interval)
   }, [activeChat])
 
-  // WebSocket listener for real-time updates
+  const triggerConnectedPopup = (info) => {
+    const rid = info?.rideId
+    if (rid && celebratedRideIdsRef.current.has(rid)) return
+    if (rid) celebratedRideIdsRef.current.add(rid)
+    setConnectedPopup({ open: true, driverInfo: info })
+  }
+
+  // WebSocket listener for real-time updates (100% in-app notifications, no native popups)
   useEffect(() => {
     const handleWebSocketMessage = (data) => {
       if (data.type === 'driver_location_update') {
-        // Update driver location for a specific ride
         setDriverLocations(prev => ({
           ...prev,
           [data.ride_id]: {
@@ -64,92 +75,66 @@ export default function RiderDashboard() {
             lng: data.lng
           }
         }))
-      } else if (data.type === 'ride_status_update') {
-        // Refresh rides when status changes
+      } else if (data.type === 'ride_accepted') {
+        triggerConnectedPopup({
+          rideId: data.ride_id,
+          driverName: data.driver_name || 'Assigned Voyager',
+          vehicle: data.vehicle || 'Verified Vehicle',
+          vehicleType: data.vehicle_type || '',
+        })
         loadRides()
-        // Show notification based on status
-        const rideId = data.ride_id;
-        const status = data.status;
-
-        // Show browser notification
-        if (Notification.permission === 'granted') {
-          let title = '';
-          let body = '';
-
-          switch (status) {
-            case 'accepted':
-              title = 'Ride Accepted!';
-              body = 'A driver has accepted your ride request. Your driver is on the way!';
-              break;
-            case 'in_progress':
-              title = 'Ride Started!';
-              body = 'Your ride is now in progress. Enjoy your journey!';
-              break;
-            case 'completed':
-              title = 'Ride Completed!';
-              body = 'Your ride has been completed. Thank you for using our service!';
-              break;
-            case 'cancelled':
-              title = 'Ride Cancelled';
-              body = 'Your ride has been cancelled. We apologize for the inconvenience.';
-              break;
-            default:
-              return;
+      } else if (data.type === 'ride_started') {
+        toast.info('Your ride is now in progress. Enjoy your journey!', 'Ride started')
+        loadRides()
+      } else if (data.type === 'ride_completed') {
+        toast.success('Your ride has been completed. Please rate your voyager!', 'Ride completed')
+        loadRides()
+        rideService.getRides().then(updatedRides => {
+          const completedRide = updatedRides.find(r => r.id === data.ride_id)
+          if (completedRide) {
+            setRideToRate(completedRide)
+            setShowRateModal(true)
           }
-
-          new Notification(title, {
-            body: body,
-            icon: '/favicon.ico'
-          });
-        }
-
-        // Show alert for critical status changes
+        }).catch(() => {})
+      } else if (data.type === 'ride_status_update') {
+        loadRides()
+        const rideId = data.ride_id
+        const status = data.status
         switch (status) {
           case 'accepted':
-            // Don't show alert for accepted as it might be disruptive
-            break;
+            triggerConnectedPopup({
+              rideId,
+              driverName: data.driver_name || 'Assigned Voyager',
+              vehicle: data.vehicle || 'Verified Vehicle',
+              vehicleType: data.vehicle_type || '',
+            })
+            break
           case 'in_progress':
-            // Don't show alert for in_progress as it might be disruptive
-            break;
+            toast.info('Your ride is now in progress. Enjoy your journey!', 'Ride started')
+            break
           case 'completed':
-            // Find the ride object to pass to the modal
-            // We might need to fetch the ride details if it's not in the current list or if the list is stale
-            // But for now, let's try to find it in the existing list or wait for loadRides to update it
-            // Actually, loadRides is called above, but it's async.
-            // Let's set a timeout to allow loadRides to complete, or just fetch the specific ride?
-            // Simpler: just set the ID and let the modal handle it or finding it from the updated list.
-            // But we need the ride object for the modal.
-            // Let's rely on the fact that loadRides is called.
-
-            // Better approach: Just set the ID and let a useEffect watch for it?
-            // Or just fetch the single ride.
+            toast.success('Your ride has been completed!', 'Ride completed')
             rideService.getRides().then(updatedRides => {
-              const completedRide = updatedRides.find(r => r.id === rideId);
+              const completedRide = updatedRides.find(r => r.id === rideId)
               if (completedRide) {
-                setRideToRate(completedRide);
-                setShowRateModal(true);
+                setRideToRate(completedRide)
+                setShowRateModal(true)
               }
-            });
-            break;
+            }).catch(() => {})
+            break
           case 'cancelled':
-            alert('Your ride has been cancelled by the driver. We apologize for the inconvenience.');
-            break;
+            toast.error('Your ride has been cancelled by the driver. We apologize for the inconvenience.', 'Ride cancelled')
+            break
           default:
-            break;
+            break
         }
       } else if (data.type === 'vacation_status_update') {
-        // Refresh vacations when status changes
+        toast.info(`Vacation booking #${data.vacation_id} is now ${data.status}.`, 'Vacation update')
         loadRides()
       }
     }
 
     websocketService.addListener('message', handleWebSocketMessage)
-
-    // Request notification permission
-    if ('Notification' in window && Notification.permission === 'default') {
-      Notification.requestPermission();
-    }
-
     return () => {
       websocketService.removeListener('message', handleWebSocketMessage)
     }
@@ -166,7 +151,25 @@ export default function RiderDashboard() {
       ])
 
       if (ridesResult.status === 'fulfilled' && Array.isArray(ridesResult.value)) {
-        setRides(ridesResult.value)
+        const incoming = ridesResult.value
+        for (const r of incoming) {
+          const prevStatus = prevRideStatusRef.current[r.id]
+          const currStatus = (r.status || '').toLowerCase()
+          if (prevStatus === 'pending' && currStatus === 'accepted') {
+            const dp = r.driver?.driver_profile
+            const vehicleDesc = dp
+              ? [dp.vehicle_color, dp.vehicle_model].filter(Boolean).join(' ') + (dp.vehicle_plate ? ` (${dp.vehicle_plate})` : '')
+              : 'Verified Vehicle'
+            triggerConnectedPopup({
+              rideId: r.id,
+              driverName: r.driver?.name || 'Assigned Voyager',
+              vehicle: vehicleDesc.trim() || 'Verified Vehicle',
+              vehicleType: dp?.vehicle_type || r.vehicle_type || '',
+            })
+          }
+          prevRideStatusRef.current[r.id] = currStatus
+        }
+        setRides(incoming)
         setError(null) // Clear error on success
       } else {
         console.error('Failed to load rides or invalid format:', ridesResult)
@@ -219,7 +222,7 @@ export default function RiderDashboard() {
   const getStatusText = (status) => {
     switch (status) {
       case 'pending':
-        return '⏳ Finding driver...'
+        return 'waiting for voyager to connect with you'
       case 'accepted':
         return '✅ Driver accepted! Arriving soon...'
       case 'in_progress':
@@ -259,18 +262,18 @@ export default function RiderDashboard() {
     if (window.confirm('Are you sure you want to cancel this ride?')) {
       try {
         await rideService.cancelRide(rideId);
-        alert('Ride cancelled successfully');
+        toast.success('Ride cancelled successfully.', 'Ride cancelled');
         loadRides();
       } catch (error) {
         console.error('Failed to cancel ride:', error);
-        alert('Failed to cancel ride. Please try again.');
+        toast.error('Failed to cancel ride. Please try again.', 'Cancel failed');
       }
     }
   };
 
   const handleRateSuccess = () => {
     loadRides();
-    // Optional: Show a success message
+    toast.success('Thanks for rating your voyager!', 'Feedback saved');
   };
 
   const handleStartNextRide = async (vacationId) => {
@@ -281,14 +284,14 @@ export default function RiderDashboard() {
 
       const response = await vacationService.scheduleNextRide(vacationId);
       if (response && response.ride) {
-        alert('Next ride started successfully! Driver has been notified.');
+        toast.success('Next vacation leg requested! Eligible local voyagers notified.', 'Next leg started');
         loadRides();
       } else {
-        alert('No more rides scheduled for this vacation or next ride already active.');
+        toast.warning('No more rides scheduled for this vacation or next ride already active.', 'Vacation schedule');
       }
     } catch (error) {
       console.error('Failed to start next ride:', error);
-      alert('Failed to start next ride. Please try again.');
+      toast.error('Failed to start next ride. Please try again.', 'Request failed');
     }
   };
 
@@ -466,14 +469,14 @@ export default function RiderDashboard() {
                 <div className="flex items-center space-x-2">
                   {['accepted', 'in_progress'].includes(activeRide.status) ? (
                     <button
-                      onClick={() => setActiveChat({ id: activeRide.driver_id || 2, name: 'Driver' })}
+                      onClick={() => setActiveChat({ id: activeRide.driver_id || 2, name: activeRide.driver?.name || 'Driver' })}
                       className="bg-primary-600 hover:bg-primary-700 text-white text-xs font-bold px-3 py-1.5 rounded-full flex items-center transition-all"
                     >
                       <span className="mr-1">💬</span> Message
                     </button>
                   ) : (
-                    <div className="hidden md:block text-xs text-gray-500 italic mr-2">
-                      {activeRide.status === 'pending' ? 'Waiting for driver...' : ''}
+                    <div className="hidden md:block text-xs text-yellow-300/80 italic mr-2">
+                      {activeRide.status === 'pending' ? 'waiting for voyager to connect with you' : ''}
                     </div>
                   )}
                   <span className={`${getStatusBadge(activeRide.status)} text-xs`}>
@@ -650,6 +653,13 @@ export default function RiderDashboard() {
           )}
         </div>
       </div>
+
+      {/* Cinematic Voyager Connected Popup */}
+      <VoyagerConnectedModal
+        isOpen={connectedPopup.open}
+        driverInfo={connectedPopup.driverInfo}
+        onClose={() => setConnectedPopup((prev) => ({ ...prev, open: false }))}
+      />
 
       {/* Rate Ride Modal */}
       {showRateModal && rideToRate && (

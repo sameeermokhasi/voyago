@@ -16,7 +16,14 @@ from app.routers.vacation_scheduler import schedule_next_ride
 
 router = APIRouter()
 
-from app.utils import calculate_fare, calculate_distance
+from app.utils import (
+    calculate_fare,
+    calculate_distance,
+    LOCAL_DISPATCH_RADIUS_KM,
+    is_driver_eligible_for_ride,
+    normalize_vehicle_type,
+    has_valid_coords,
+)
 
 
 def _ride_query_with_relations(db: Session):
@@ -26,106 +33,73 @@ def _ride_query_with_relations(db: Session):
         joinedload(Ride.driver).joinedload(User.driver_profile),
     )
 
-def find_nearby_drivers(db: Session, pickup_lat: float, pickup_lng: float, max_distance_km: float = 50.0) -> List[User]:
-    """Find drivers within specified distance of pickup location"""
-    # Get all available drivers with location data
-    drivers = db.query(User).join(DriverProfile).filter(
-        and_(
-            User.role == UserRole.DRIVER,
-            User.is_active == True,
-            DriverProfile.is_available == True,
-            DriverProfile.current_lat != None,
-            DriverProfile.current_lng != None
-        )
-    ).all()
-    
-    nearby_drivers = []
-    for driver in drivers:
-        if driver.driver_profile and driver.driver_profile.current_lat is not None and driver.driver_profile.current_lng is not None:
-            try:
-                distance = calculate_distance(
-                    pickup_lat, pickup_lng,
-                    float(driver.driver_profile.current_lat),
-                    float(driver.driver_profile.current_lng)
-                )
-                if distance <= max_distance_km:
-                    nearby_drivers.append(driver)
-            except (ValueError, TypeError) as e:
-                print(f"Error calculating distance for driver {driver.id}: {e}")
-                continue
-    
-    print(f"Found {len(nearby_drivers)} nearby drivers for pickup at ({pickup_lat}, {pickup_lng})")
-    for driver in nearby_drivers:
-        print(f"  Driver {driver.id} at ({driver.driver_profile.current_lat}, {driver.driver_profile.current_lng})")
-    
-    return nearby_drivers
 
-def match_location_tokens(driver_city: str, pickup_address: str) -> bool:
-    """Check if driver city loosely matches pickup address using token overlap"""
-    if not driver_city or not pickup_address:
-        return False
-        
-    import re
-    def get_tokens(text):
-        return {w.lower() for w in re.split(r'[\s,-]+', str(text)) if len(w) > 2}
-        
-    driver_tokens = get_tokens(driver_city)
-    pickup_tokens = get_tokens(pickup_address)
-    
-    # If ANY significant token matches, we consider it a match
-    overlap = driver_tokens.intersection(pickup_tokens)
-    return len(overlap) > 0
-
-def find_drivers_by_city_string(db: Session, pickup_address: str) -> List[User]:
-    """Find drivers matching the city string in pickup address"""
-    nearby_drivers = []
-    try:
-        # Get all active drivers with a city set
-        possible_drivers = db.query(User).join(DriverProfile).filter(
+def find_nearby_drivers(
+    db: Session,
+    pickup_lat: float,
+    pickup_lng: float,
+    max_distance_km: float = LOCAL_DISPATCH_RADIUS_KM,
+    vehicle_type=None,
+    pickup_address: Optional[str] = None,
+) -> List[User]:
+    """Find online drivers strictly matching vehicle tier and <= max_distance_km GPS radius."""
+    drivers = (
+        db.query(User)
+        .options(joinedload(User.driver_profile))
+        .join(DriverProfile)
+        .filter(
             and_(
                 User.role == UserRole.DRIVER,
                 User.is_active == True,
                 DriverProfile.is_available == True,
-                DriverProfile.city != None
             )
-        ).all()
-        
-        print(f"Checking {len(possible_drivers)} active drivers for city match against: '{pickup_address}'")
-        for driver in possible_drivers:
-            driver_city = driver.driver_profile.city
-            if match_location_tokens(driver_city, pickup_address):
-                nearby_drivers.append(driver)
-                print(f"  -> Match found: Driver {driver.id} (City: {driver_city})")
-    except Exception as e:
-        print(f"Error in string matching: {e}")
-            
-    return nearby_drivers
+        )
+        .all()
+    )
+
+    eligible: List[User] = []
+    for driver in drivers:
+        dp = driver.driver_profile
+        if not dp:
+            continue
+        if vehicle_type is not None:
+            if is_driver_eligible_for_ride(
+                dp,
+                vehicle_type,
+                pickup_address,
+                pickup_lat,
+                pickup_lng,
+                radius_km=max_distance_km,
+            ):
+                eligible.append(driver)
+        elif has_valid_coords(dp.current_lat, dp.current_lng) and has_valid_coords(pickup_lat, pickup_lng):
+            dist = calculate_distance(
+                float(pickup_lat),
+                float(pickup_lng),
+                float(dp.current_lat),
+                float(dp.current_lng),
+            )
+            if dist <= max_distance_km:
+                eligible.append(driver)
+
+    print(
+        f"Found {len(eligible)} eligible drivers within {max_distance_km}km "
+        f"(tier={normalize_vehicle_type(vehicle_type) or 'any'})"
+    )
+    return eligible
 
 
 async def notify_drivers_task(ride_data: dict, driver_ids: List[int]):
-    """Background task to send WebSocket notifications to drivers"""
-    print(f"=== [BG TASK] Starting notification for ride {ride_data.get('ride_id')} to {len(driver_ids)} drivers ===")
-    
-    notification_sent = False
-    
-    # Notify specific drivers
+    """Send WebSocket notifications strictly to eligible drivers (NO global fallback broadcast)."""
+    if not driver_ids:
+        print(f"[DISPATCH] Ride {ride_data.get('ride_id')}: 0 eligible drivers nearby — not broadcasting.")
+        return
+
     for driver_id in driver_ids:
         try:
             await manager.send_personal_message(ride_data, driver_id)
-            print(f"-> [BG] Sent to driver {driver_id}")
-            notification_sent = True
         except Exception as e:
-            print(f"!!! [BG] Failed to send to driver {driver_id}: {e}")
-            
-    # Default broadcast if no specific notifications succeeded (or list was empty but we wanted to try)
-    if not notification_sent and not driver_ids:
-        try:
-            print("=== [BG] Broadcasting to all drivers (fallback) ===")
-            await manager.broadcast(ride_data)
-        except Exception as e:
-            print(f"!!! [BG] Broadcast failed: {e}")
-            
-    print("=== [BG TASK] Completed ===")
+            print(f"[DISPATCH] Failed to notify driver {driver_id}: {e}")
 
 @router.post("/", response_model=RideResponse, status_code=status.HTTP_201_CREATED)
 async def create_ride(
@@ -193,36 +167,22 @@ async def create_ride(
     db.commit()
     db.refresh(new_ride)
     
-    # Find nearby drivers synchronously (should be fast)
-    print(f"=== [STEP 1] FINDING NEARBY DRIVERS FOR RIDE {new_ride.id} ===")
+    # Find eligible drivers strictly within 3 km GPS radius & exact vehicle tier
     nearby_drivers = []
     try:
         nearby_drivers = find_nearby_drivers(
-            db, 
-            float(ride_data.pickup_lat), 
-            float(ride_data.pickup_lng), 
-            max_distance_km=50.0
+            db,
+            float(ride_data.pickup_lat),
+            float(ride_data.pickup_lng),
+            max_distance_km=LOCAL_DISPATCH_RADIUS_KM,
+            vehicle_type=new_ride.vehicle_type,
+            pickup_address=new_ride.pickup_address,
         )
-        print(f"=== [STEP 2] Found {len(nearby_drivers)} nearby drivers ===")
     except Exception as e:
-        print(f"!!! ERROR finding drivers: {e}")
-        
-    # [STEP 2.5] ALSO FIND DRIVERS BY CITY STRING MATCH
-    # This covers cases where GPS is stale/missing or user wants broad city match
-    try:
-        print(f"=== [STEP 2.5] Finding drivers by City String Match for '{ride_data.pickup_address}' ===")
-        city_drivers = find_drivers_by_city_string(db, ride_data.pickup_address)
-        print(f"=== [STEP 2.5] Found {len(city_drivers)} city-matched drivers ===")
-        
-        # Merge lists (avoid duplicates)
-        nearby_drivers = list({d.id: d for d in (nearby_drivers + city_drivers)}.values())
-        print(f"=== [STEP 2.5] Total Unique Drivers to Notify: {len(nearby_drivers)} ===")
-    except Exception as e:
-        print(f"!!! ERROR finding city drivers: {e}")
-        
-    # Prepare data for background task
+        print(f"!!! ERROR finding eligible drivers: {e}")
+
     driver_ids = [int(d.id) for d in nearby_drivers if d.id is not None]
-    
+
     notification_data = {
         "type": "new_ride_request",
         "ride_id": new_ride.id,
@@ -230,12 +190,10 @@ async def create_ride(
         "destination_address": new_ride.destination_address,
         "distance_km": round(float(new_ride.distance_km or 0), 2),
         "estimated_fare": round(float(new_ride.estimated_fare or 0), 2),
-        "vehicle_type": new_ride.vehicle_type.value if new_ride.vehicle_type is not None else "economy"
+        "vehicle_type": normalize_vehicle_type(new_ride.vehicle_type) or "economy",
     }
 
-    # Offload notification to background task
     background_tasks.add_task(notify_drivers_task, notification_data, driver_ids)
-    print("=== [STEP 3] Notification task queued ===")
 
     return new_ride
 
@@ -288,73 +246,25 @@ def get_available_rides(
         .limit(50)
         .all()
     )
-    print(f"DEBUG: Found {len(rides)} pending rides before manual filtering")
-    
-    # with open("rides_debug.log", "a") as f:
-    #     f.write(f"Found {len(rides)} pending rides in DB (Status=PENDING, Driver=None)\n")
 
-    # 1. Filter by Vehicle Type (Strict Match)
-    if driver_vehicle_type:
-        try:
-            # Normalize driver type to string
-            driver_type_str = str(driver_vehicle_type.value if hasattr(driver_vehicle_type, 'value') else driver_vehicle_type).lower()
-            filtered_rides = []
-            for r in rides:
-                # Normalize ride type to string
-                ride_type_str = str(r.vehicle_type.value if hasattr(r.vehicle_type, 'value') else r.vehicle_type).lower()
-                if ride_type_str == driver_type_str:
-                    filtered_rides.append(r)
-            
-            rides = filtered_rides
-            print(f"DEBUG: Filtered to {len(rides)} rides matching vehicle type '{driver_type_str}'")
-        except Exception as e:
-            print(f"!!! Error in vehicle type filtering: {e}")
+    if user_role == UserRole.ADMIN.value:
+        return rides
 
-    # 2. Filter by Location (City Match) - TOKEN BASED
-    # Uses the shared helper function for robust matching
-    # 2. Filter by Location: Hybrid (City String OR GPS Distance)
-    # Allows rides if EITHER the City Name matches OR the driver is physically nearby (GPS)
-    if current_user.driver_profile:
-        driver_profile = current_user.driver_profile
-        driver_city = (driver_profile.city or "").strip().lower()
-        driver_lat = driver_profile.current_lat
-        driver_lng = driver_profile.current_lng
-        
-        # Only filter if we have some criteria to filter by (City or GPS)
-        if driver_city or (driver_lat and driver_lng):
-            print(f"DEBUG: Filtering rides for Driver: City='{driver_city}', Loc=({driver_lat}, {driver_lng})")
-            
-            location_filtered_rides = []
-            for r in rides:
-                # Condition A: String Match
-                string_match = False
-                if driver_city:
-                    pickup = r.pickup_address.lower() if r.pickup_address else ""
-                    string_match = match_location_tokens(driver_city, pickup)
-                    
-                # Condition B: GPS Distance (within 50km)
-                distance_match = False
-                if driver_lat is not None and driver_lng is not None and r.pickup_lat is not None and r.pickup_lng is not None:
-                    try:
-                        # calculate_distance imported from app.utils
-                        dist = calculate_distance(float(driver_lat), float(driver_lng), float(r.pickup_lat), float(r.pickup_lng))
-                        if dist <= 50.0:
-                            distance_match = True
-                    except Exception:
-                        pass
-                
-                # If matched by EITHER, keep it
-                if string_match or distance_match:
-                    location_filtered_rides.append(r)
-                else:
-                    # Debug log why it failed? (Optional, skipping to save IO)
-                    pass
-            
-            rides = location_filtered_rides
-            print(f"DEBUG: Hybrid Filter kept {len(rides)} rides (String OR GPS)")
+    driver_profile = current_user.driver_profile
+    if not driver_profile:
+        return []
 
-
-    return rides
+    return [
+        r for r in rides
+        if is_driver_eligible_for_ride(
+            driver_profile,
+            r.vehicle_type,
+            r.pickup_address,
+            r.pickup_lat,
+            r.pickup_lng,
+            radius_km=LOCAL_DISPATCH_RADIUS_KM,
+        )
+    ]
 
 @router.get("/", response_model=List[RideResponse])
 def get_rides(
@@ -393,6 +303,21 @@ def get_rides(
             query = query.filter(Ride.status == status)
         
         rides = query.order_by(Ride.created_at.desc()).limit(50).all()
+        if user_role == UserRole.DRIVER.value:
+            dp = current_user.driver_profile
+            rides = [
+                r for r in rides
+                if r.driver_id == current_user.id or (
+                    r.driver_id is None and is_driver_eligible_for_ride(
+                        dp,
+                        r.vehicle_type,
+                        r.pickup_address,
+                        r.pickup_lat,
+                        r.pickup_lng,
+                        radius_km=LOCAL_DISPATCH_RADIUS_KM,
+                    )
+                )
+            ]
         return rides
     except Exception as e:
         import traceback
@@ -562,6 +487,33 @@ async def update_ride(
             
             if current_status_str != RideStatus.PENDING.value:
                 raise HTTPException(status_code=400, detail=f"Ride is not pending (current status: {current_status_str})")
+
+            if ride.driver_id is not None and ride.driver_id != current_user.id:
+                raise HTTPException(status_code=403, detail="This ride is assigned to another driver")
+
+            dp_check = current_user.driver_profile
+            if not dp_check:
+                raise HTTPException(status_code=403, detail="Complete driver profile before accepting rides")
+
+            if ride.driver_id != current_user.id and not is_driver_eligible_for_ride(
+                dp_check,
+                ride.vehicle_type,
+                ride.pickup_address,
+                ride.pickup_lat,
+                ride.pickup_lng,
+                radius_km=LOCAL_DISPATCH_RADIUS_KM,
+            ):
+                driver_vt = normalize_vehicle_type(dp_check.vehicle_type)
+                ride_vt = normalize_vehicle_type(ride.vehicle_type)
+                if driver_vt != ride_vt:
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail=f"Vehicle tier mismatch: this ride requires {ride_vt.upper()} (your vehicle is {driver_vt.upper() or 'unset'}).",
+                    )
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=f"You are outside the {LOCAL_DISPATCH_RADIUS_KM:.0f} km pickup radius/service area for this ride.",
+                )
             
             # CHECK IF DRIVER ALREADY HAS AN ACTIVE RIDE
             active_driver_ride = db.query(Ride).filter(
@@ -597,6 +549,8 @@ async def update_ride(
                     "driver_id": current_user.id,
                     "driver_name": current_user.name,
                     "vehicle": vehicle_desc,
+                    "vehicle_plate": dp.vehicle_plate if dp else None,
+                    "vehicle_type": normalize_vehicle_type(dp.vehicle_type) if dp else None,
                 }, int(ride.rider_id))
                 await manager.broadcast({
                     "type": "ride_taken",

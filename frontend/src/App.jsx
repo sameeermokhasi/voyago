@@ -14,6 +14,7 @@ import Login from './pages/Login'
 import Register from './pages/Register'
 import OTPInput from './pages/OTPInput'
 import ChatNotification from './components/ChatNotification'
+import ToastContainer from './components/ToastContainer'
 import { useNavigate } from 'react-router-dom'
 import { useState } from 'react'
 
@@ -216,6 +217,7 @@ function App() {
         onClose={() => setChatNotification(null)}
         onClick={handleNotificationClick}
       />
+      <ToastContainer />
     </div>
   )
 }

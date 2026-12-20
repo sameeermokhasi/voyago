@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { Plane, MapPin, Calendar, Users, DollarSign, Star, Clock } from 'lucide-react';
 import { vacationService } from '../services/api';
+import { toast } from '../store/toastStore';
 
 const FIXED_PACKAGES = [
   {
@@ -628,7 +629,7 @@ export default function FixedVacationPackages() {
       };
 
       const response = await vacationService.createVacation(vacationData);
-      alert('Vacation package booked successfully!');
+      toast.success('Vacation package booked! Matching destination voyagers notified.', 'Package booked');
       setShowBookingForm(false);
       setBookingData({
         startDate: '',
@@ -638,7 +639,7 @@ export default function FixedVacationPackages() {
       });
     } catch (error) {
       console.error('Failed to book vacation package:', error);
-      alert('Failed to book vacation package. Please try again.');
+      toast.error('Failed to book vacation package. Please try again.', 'Booking failed');
     }
   };
 

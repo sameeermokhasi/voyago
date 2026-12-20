@@ -12,7 +12,7 @@ from app.models import User, Vacation, UserRole, Transaction, LoyaltyPoints, Rid
 from app.schemas import VacationCreate, VacationResponse
 from app.auth import get_current_active_user
 from app.routers.vacation_scheduler import schedule_next_ride
-from app.utils import calculate_distance, calculate_fare
+from app.utils import calculate_distance, calculate_fare, is_driver_eligible_for_vacation, normalize_vehicle_type
 from app.services.ai_visualizer import visualizer
 import json
 
@@ -206,32 +206,39 @@ async def create_vacation(
         # Don't fail the booking if loyalty points can't be updated
         pass
     
-    # Send WebSocket notification to nearby drivers
-    # ONLY for fixed packages (custom packages are treated as local rides phase-by-phase)
+    # Send WebSocket notification strictly to online drivers in the destination city & vehicle tier
+    # ONLY for fixed packages (custom packages are dispatched leg-by-leg)
     if vacation_data.is_fixed_package:
         try:
             from app.websocket import manager
-            from app.routers.rides import find_nearby_drivers
-            # For simplicity, we'll notify all available drivers
-            # Get the user's location from their profile or first ride
-            default_lat = 12.9716  # Bangalore
-            default_lng = 77.5946
-            
-            # Try to get user's location from their profile or first ride
-            drivers = db.query(User).join(DriverProfile).filter(
-                and_(
-                    User.role == UserRole.DRIVER,
-                    User.is_active == True,
-                    DriverProfile.is_available == True,
-                    DriverProfile.current_lat != None,
-                    DriverProfile.current_lng != None
+            from app.models import DriverProfile
+
+            drivers = (
+                db.query(User)
+                .options(joinedload(User.driver_profile))
+                .join(DriverProfile)
+                .filter(
+                    and_(
+                        User.role == UserRole.DRIVER,
+                        User.is_active == True,
+                        DriverProfile.is_available == True,
+                    )
                 )
-            ).all()
-            
-            print(f"Found {len(drivers)} available drivers to notify")
-            
-            # Send WebSocket notification to nearby drivers
-            for driver in drivers:
+                .all()
+            )
+
+            eligible_drivers = [
+                d for d in drivers
+                if is_driver_eligible_for_vacation(d.driver_profile, new_vacation)
+            ]
+
+            print(
+                f"Vacation {new_vacation.id} ({new_vacation.destination}, "
+                f"tier={normalize_vehicle_type(new_vacation.vehicle_type)}): "
+                f"notifying {len(eligible_drivers)} eligible drivers"
+            )
+
+            for driver in eligible_drivers:
                 try:
                     await manager.send_personal_message({
                         "type": "new_vacation_request",
@@ -241,9 +248,9 @@ async def create_vacation(
                         "start_date": new_vacation.start_date.isoformat(),
                         "end_date": new_vacation.end_date.isoformat(),
                         "total_price": float(new_vacation.total_price),
-                        "passengers": new_vacation.passengers
-                    }, int(driver.id) if driver.id is not None else 0)
-                    print(f"Sent vacation request notification to driver {driver.id}")
+                        "passengers": new_vacation.passengers,
+                        "vehicle_type": normalize_vehicle_type(new_vacation.vehicle_type),
+                    }, int(driver.id))
                 except Exception as e:
                     print(f"Failed to send WebSocket message to driver {driver.id}: {e}")
         except Exception as e:
@@ -304,6 +311,14 @@ def get_vacations(
         query = query.filter(Vacation.user_id == current_user.id)
     
     vacations = query.order_by(Vacation.created_at.desc()).limit(50).all()
+
+    if current_user.role == UserRole.DRIVER:
+        dp = current_user.driver_profile
+        vacations = [
+            v for v in vacations
+            if v.driver_id == current_user.id or (v.status == "pending" and is_driver_eligible_for_vacation(dp, v))
+        ]
+
     return vacations
 
 @router.get("/available", response_model=List[VacationResponse])
@@ -311,27 +326,23 @@ def get_available_vacations(
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db)
 ):
-    """Get available vacation bookings for drivers"""
-    # Allow both DRIVER and ADMIN to view available vacations
-    is_authorized = False
-    if current_user.role == UserRole.DRIVER or current_user.role == UserRole.ADMIN:
-        is_authorized = True
-    elif hasattr(current_user.role, 'value') and (current_user.role.value == UserRole.DRIVER.value or current_user.role.value == UserRole.ADMIN.value):
-        is_authorized = True
-    elif str(current_user.role) == "driver" or str(current_user.role) == "admin":
-        is_authorized = True
-        
-    if not is_authorized:
+    """Get available vacation bookings strictly matching driver's destination city & vehicle tier"""
+    user_role = current_user.role.value if hasattr(current_user.role, "value") else str(current_user.role).lower()
+    if user_role not in (UserRole.DRIVER.value, UserRole.ADMIN.value):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Only drivers can view available vacation bookings"
         )
-    
+
     vacations = db.query(Vacation).options(joinedload(Vacation.rides)).filter(
         Vacation.status == "pending"
     ).order_by(Vacation.created_at.desc()).limit(50).all()
-    
-    return vacations
+
+    if user_role == UserRole.ADMIN.value:
+        return vacations
+
+    dp = current_user.driver_profile
+    return [v for v in vacations if is_driver_eligible_for_vacation(dp, v)]
 
 @router.get("/{vacation_id}", response_model=VacationResponse)
 def get_vacation(
@@ -452,6 +463,18 @@ async def confirm_vacation(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Vacation booking is not in pending status"
         )
+
+    if user_role == UserRole.DRIVER.value and not is_driver_eligible_for_vacation(current_user.driver_profile, vacation):
+        dp = current_user.driver_profile
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=(
+                f"Vacation not eligible for your profile (requires destination '{vacation.destination}' "
+                f"and vehicle tier '{normalize_vehicle_type(vacation.vehicle_type).upper()}', "
+                f"your profile: city='{dp.city if dp else 'unset'}', "
+                f"tier='{normalize_vehicle_type(dp.vehicle_type).upper() if dp else 'unset'}')."
+            ),
+        )
     
     vacation.status = "confirmed"
     vacation.driver_id = current_user.id  # Assign driver
@@ -508,6 +531,12 @@ async def reject_vacation(
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Vacation booking is not in pending status"
+        )
+
+    if user_role == UserRole.DRIVER.value and not is_driver_eligible_for_vacation(current_user.driver_profile, vacation):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Vacation booking is not in your service area or vehicle tier"
         )
     
     # Set status to rejected

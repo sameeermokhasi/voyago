@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { MapPin, Calendar, Users, Car, ArrowRight, Clock, DollarSign, LogOut } from 'lucide-react'
 import { intercityService } from '../services/api'
 import { useAuthStore } from '../store/authStore'
+import { toast } from '../store/toastStore'
 
 export default function IntercityRides() {
   const [cities, setCities] = useState([])
@@ -45,7 +46,7 @@ export default function IntercityRides() {
     e.preventDefault()
     try {
       await intercityService.createRide(formData)
-      alert('Intercity ride booked successfully!')
+      toast.success('Intercity ride booked successfully!', 'Ride booked')
       setShowBookingForm(false)
       loadData()
       setFormData({
@@ -59,18 +60,18 @@ export default function IntercityRides() {
       })
     } catch (error) {
       console.error('Failed to book ride:', error)
-      alert('Failed to book ride. Please try again.')
+      toast.error('Failed to book ride. Please try again.', 'Booking failed')
     }
   }
 
   const handleAcceptRide = async (rideId) => {
     try {
       await intercityService.acceptRide(rideId)
-      alert('Ride accepted successfully!')
+      toast.success('Intercity ride accepted!', 'Ride accepted')
       loadData()
     } catch (error) {
       console.error('Failed to accept ride:', error)
-      alert('Failed to accept ride. Please try again.')
+      toast.error('Failed to accept ride. Please try again.', 'Accept failed')
     }
   }
 

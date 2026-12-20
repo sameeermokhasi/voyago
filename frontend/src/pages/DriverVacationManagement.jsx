@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react'
 import { Plane, Hotel, Car, Calendar, Users, MapPin, CheckCircle, XCircle, Clock, Utensils } from 'lucide-react'
 import { vacationService } from '../services/api'
+import { toast } from '../store/toastStore'
 
 export default function DriverVacationManagement() {
   const [pendingVacations, setPendingVacations] = useState([])
@@ -25,11 +26,12 @@ export default function DriverVacationManagement() {
   const handleConfirmVacation = async (id) => {
     try {
       await vacationService.confirmVacation(id)
-      alert('Vacation booking confirmed successfully!')
+      toast.success('Vacation booking confirmed successfully!', 'Confirmed')
       loadPendingVacations()
     } catch (error) {
       console.error('Failed to confirm vacation:', error)
-      alert('Failed to confirm vacation. Please try again.')
+      const detail = error.response?.data?.detail
+      toast.error(detail || 'Failed to confirm vacation. Please try again.', 'Unable to confirm')
     }
   }
 

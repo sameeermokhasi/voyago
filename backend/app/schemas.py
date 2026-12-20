@@ -82,6 +82,29 @@ class UserResponse(UserBase):
 class DriverWithProfile(UserResponse):
     pass
 
+class PublicDriverProfile(BaseModel):
+    vehicle_type: VehicleType
+    vehicle_model: Optional[str] = None
+    vehicle_plate: Optional[str] = None
+    vehicle_color: Optional[str] = None
+    city: Optional[str] = None
+    rating: float = 5.0
+    total_rides: int = 0
+    is_available: bool = False
+    current_lat: Optional[float] = None
+    current_lng: Optional[float] = None
+
+    class Config:
+        from_attributes = True
+
+class PublicDriverResponse(BaseModel):
+    id: int
+    name: str
+    driver_profile: Optional[PublicDriverProfile] = None
+
+    class Config:
+        from_attributes = True
+
 class Token(BaseModel):
     access_token: str
     refresh_token: Optional[str] = None

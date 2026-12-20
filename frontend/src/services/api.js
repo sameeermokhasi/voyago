@@ -87,9 +87,13 @@ export const userService = {
     return response.data
   },
 
-  async getDrivers(availableOnly = false) {
-    const url = availableOnly ? 'users/drivers?available_only=true' : 'users/drivers'
-    const response = await api.get(url)
+  async getDrivers(params = false) {
+    if (typeof params === 'boolean') {
+      const url = params ? 'users/drivers?available_only=true' : 'users/drivers'
+      const response = await api.get(url)
+      return response.data
+    }
+    const response = await api.get('users/drivers', { params: params || {} })
     return response.data
   },
 

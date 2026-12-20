@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { Plane, Hotel, Car, Calendar, Users, MapPin, DollarSign, Award, LogOut, Check, Clock, CheckCircle, Edit2, Compass } from 'lucide-react'
 import { vacationService } from '../services/api'
 import { useAuthStore } from '../store/authStore'
+import { toast } from '../store/toastStore'
 import EditVacationChecklistModal from '../components/EditVacationChecklistModal'
 import TravelBuddyAgent from '../components/TravelBuddyAgent'
 
@@ -58,15 +59,15 @@ export default function VacationBooking() {
 
       const response = await vacationService.scheduleNextRide(vacationId);
       if (response) {
-        alert('Next ride started successfully! Drivers have been notified.');
+        toast.success('Eligible local voyagers have been notified.', 'Next leg started');
         // Refresh data
         loadData();
       } else {
-        alert('No more rides scheduled for this vacation or next ride already active.');
+        toast.warning('No more rides scheduled for this vacation or next ride already active.', 'Vacation schedule');
       }
     } catch (error) {
       console.error('Failed to start next ride:', error);
-      alert('Failed to start next ride. Please try again.');
+      toast.error('Failed to start next ride. Please try again.', 'Request failed');
     }
   };
 
@@ -77,11 +78,11 @@ export default function VacationBooking() {
       }
 
       await vacationService.cancelVacation(vacationId);
-      alert('Vacation cancelled successfully.');
+      toast.success('Vacation cancelled successfully.', 'Vacation cancelled');
       loadData();
     } catch (error) {
       console.error('Failed to cancel vacation:', error);
-      alert('Failed to cancel vacation. Please try again.');
+      toast.error('Failed to cancel vacation. Please try again.', 'Cancel failed');
     }
   };
 

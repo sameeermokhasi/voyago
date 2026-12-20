@@ -13,6 +13,7 @@ import { MapContainer, TileLayer, Marker, Popup, Polyline } from 'react-leaflet'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import DriverOnboardingModal from '../components/DriverOnboardingModal'
+import { toast } from '../store/toastStore'
 
 // Fix default Leaflet marker icons with Vite
 delete L.Icon.Default.prototype._getIconUrl
@@ -1012,7 +1013,7 @@ function SafetyMonitor() {
           setTimeout(() => setStatus('active'), 3000)
         }, 8000)
       } catch {
-        alert('Camera access denied or not available.')
+        toast.warning('Camera access denied or not available.', 'Safety Monitor')
       }
     } else {
       stream?.getTracks().forEach((track) => track.stop())

@@ -1,17 +1,24 @@
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 from sqlalchemy import and_
-from typing import List
+from typing import List, Optional
 
 from app.database import get_db
 from app.models import User, DriverProfile, UserRole, Ride, RideStatus, Transaction, PaymentMethod
 from app.schemas import (
     UserResponse, DriverProfileResponse, DriverProfileUpdate, DriverWithProfile,
-    LocationUpdate, UserUpdate, TransactionResponse, PaymentMethodResponse,
-    WalletRechargeRequest,
+    PublicDriverResponse, LocationUpdate, UserUpdate, TransactionResponse,
+    PaymentMethodResponse, WalletRechargeRequest,
 )
 from app.auth import get_current_active_user
 from app.websocket import manager
+from app.utils import (
+    LOCAL_DISPATCH_RADIUS_KM,
+    calculate_distance,
+    cities_match,
+    has_valid_coords,
+    normalize_vehicle_type,
+)
 
 router = APIRouter()
 
@@ -68,31 +75,48 @@ def get_current_user_debug(
     
     return current_user
 
-@router.get("/drivers", response_model=List[DriverWithProfile])
+@router.get("/drivers", response_model=List[PublicDriverResponse])
 def get_drivers(
     db: Session = Depends(get_db),
-    available_only: bool = False
+    current_user: User = Depends(get_current_active_user),
+    available_only: bool = False,
+    vehicle_type: Optional[str] = None,
+    lat: Optional[float] = None,
+    lng: Optional[float] = None,
+    radius_km: float = LOCAL_DISPATCH_RADIUS_KM,
+    city: Optional[str] = None,
 ):
-    """Get list of drivers"""
-    query = db.query(User).filter(User.role == UserRole.DRIVER)
-    drivers = query.all()
-    
+    """Get public nearby drivers filtered strictly by availability, vehicle tier, GPS radius or city."""
+    safe_radius = max(0.1, min(float(radius_km or LOCAL_DISPATCH_RADIUS_KM), 50.0))
+    target_vt = normalize_vehicle_type(vehicle_type) if vehicle_type else ""
+    filter_by_coords = has_valid_coords(lat, lng)
+
+    drivers = (
+        db.query(User)
+        .options(joinedload(User.driver_profile))
+        .filter(User.role == UserRole.DRIVER, User.is_active == True)
+        .all()
+    )
+
     result = []
     for driver in drivers:
-        driver_profile = db.query(DriverProfile).filter(
-            DriverProfile.user_id == driver.id
-        ).first()
-        
-        if available_only and driver_profile and not driver_profile.is_available:
+        dp = driver.driver_profile
+        if available_only and (not dp or not dp.is_available):
             continue
-        
-        driver_dict = UserResponse.from_orm(driver).dict()
-        if driver_profile:
-            driver_dict['driver_profile'] = DriverProfileResponse.from_orm(driver_profile).dict()
-        else:
-            driver_dict['driver_profile'] = None
-        result.append(driver_dict)
-    
+        if target_vt:
+            if not dp or normalize_vehicle_type(dp.vehicle_type) != target_vt:
+                continue
+        if filter_by_coords:
+            if not dp or not has_valid_coords(dp.current_lat, dp.current_lng):
+                continue
+            if calculate_distance(float(lat), float(lng), float(dp.current_lat), float(dp.current_lng)) > safe_radius:
+                continue
+        elif city:
+            if not dp or not cities_match(dp.city, city):
+                continue
+
+        result.append(driver)
+
     return result
 
 @router.patch("/driver/location", response_model=UserResponse)

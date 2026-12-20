@@ -3,6 +3,7 @@ import { MapPin, Plane, Train, Car, Calendar, Clock, Plus, Trash2 } from 'lucide
 import { vacationService, vacationSchedulerService } from '../services/api'
 import { useLocation } from 'react-router-dom'
 import ChromaGrid from './ChromaGrid'
+import { toast } from '../store/toastStore'
 
 export default function VacationSchedulePlanner() {
   const location = useLocation();
@@ -97,7 +98,7 @@ export default function VacationSchedulePlanner() {
 
     // Validate activities
     if (activities.length === 0) {
-      alert('Please schedule at least one activity for your vacation.')
+      toast.warning('Please schedule at least one activity for your vacation.', 'Missing activity')
       setIsSubmitting(false)
       return
     }
@@ -129,16 +130,16 @@ export default function VacationSchedulePlanner() {
       }
 
       const response = await vacationService.createVacation(vacationData)
-      alert('Vacation booking created successfully!')
+      toast.success('Vacation booking created successfully!', 'Vacation booked')
 
       // Automatically schedule rides for the vacation
       if (response.id) {
         try {
           await vacationSchedulerService.scheduleVacationRides(response.id)
-          alert('Automated rides scheduled successfully!')
+          toast.info('Automated leg rides scheduled for your destination.', 'Rides scheduled')
         } catch (error) {
           console.error('Failed to schedule automated rides:', error)
-          alert('Vacation created but failed to schedule automated rides. You can schedule them later.')
+          toast.warning('Vacation created, but leg rides can be scheduled later.', 'Schedule pending')
         }
       }
 
@@ -168,7 +169,7 @@ export default function VacationSchedulePlanner() {
     } catch (error) {
       console.error('Failed to create vacation booking:', error)
       const errorMessage = error.response?.data?.detail || error.message || 'Unknown error'
-      alert(`Failed to create vacation booking: ${errorMessage}`)
+      toast.error(`Failed to create vacation booking: ${errorMessage}`, 'Booking failed')
     } finally {
       setIsSubmitting(false)
     }

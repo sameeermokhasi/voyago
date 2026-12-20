@@ -1,8 +1,9 @@
 import { useState, useEffect, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { MapPin, DollarSign, Car, Clock, ArrowLeft, Search, Mic, TrendingUp, TrendingDown, Info } from 'lucide-react'
-import { rideService } from '../services/api'
+import { rideService, userService } from '../services/api'
 import MapWithRoute from '../components/MapWithRoute'
+import { toast } from '../store/toastStore'
 
 export default function BookRide() {
   const navigate = useNavigate()
@@ -21,6 +22,8 @@ export default function BookRide() {
   const [isListening, setIsListening] = useState(false)
   const [distanceError, setDistanceError] = useState(null)
   const [voiceError, setVoiceError] = useState(null)
+  const [nearbyDrivers, setNearbyDrivers] = useState([])
+  const [loadingDrivers, setLoadingDrivers] = useState(false)
 
   // Autocomplete states
   const [pickupSuggestions, setPickupSuggestions] = useState([])
@@ -57,6 +60,13 @@ export default function BookRide() {
     { name: 'Vidhana Soudha', lat: 12.9797, lng: 77.5912, city: 'Bangalore' },
     { name: 'Commercial Street', lat: 12.9820, lng: 77.6080, city: 'Bangalore' },
     { name: 'M G Road', lat: 12.9750, lng: 77.6090, city: 'Bangalore' },
+
+    // Goa
+    { name: 'Panaji, Goa', lat: 15.4909, lng: 73.8278, city: 'Goa' },
+    { name: 'Calangute Beach, Goa', lat: 15.5440, lng: 73.7553, city: 'Goa' },
+    { name: 'Baga Beach, Goa', lat: 15.5553, lng: 73.7517, city: 'Goa' },
+    { name: 'Margao Railway Station, Goa', lat: 15.2669, lng: 73.9693, city: 'Goa' },
+    { name: 'Goa Airport (Dabolim)', lat: 15.3808, lng: 73.8314, city: 'Goa' },
 
     // Hubli-Dharwad
     { name: 'Hubli Junction', lat: 15.3647, lng: 75.1240, city: 'Hubli' },
@@ -229,11 +239,11 @@ export default function BookRide() {
         if (error.code === 1) errMsg = "Please allow location access."
         else if (error.code === 2) errMsg = "Location unavailable."
         else if (error.code === 3) errMsg = "Location request timed out."
-        alert(errMsg)
+        toast.warning(errMsg, 'Location access')
         setFormData(prev => ({ ...prev, pickup_address: "" }))
       }, { enableHighAccuracy: true, timeout: 10000 })
     } else {
-      alert("Geolocation is not supported by your browser.")
+      toast.error("Geolocation is not supported by your browser.", 'Location unavailable')
     }
   }
 
@@ -241,6 +251,47 @@ export default function BookRide() {
   useEffect(() => {
     fetchCurrentLocation()
   }, [])
+
+  // --- Fetch ONLY online drivers within 3 km matching selected vehicle tier ---
+  useEffect(() => {
+    const lat = Number(formData.pickup_lat)
+    const lng = Number(formData.pickup_lng)
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) || (lat === 0 && lng === 0)) {
+      setNearbyDrivers([])
+      return
+    }
+
+    let cancelled = false
+    const fetchMatchingDrivers = async (showSpinner = false) => {
+      if (showSpinner) setLoadingDrivers(true)
+      try {
+        const list = await userService.getDrivers({
+          available_only: true,
+          vehicle_type: formData.vehicle_type,
+          lat,
+          lng,
+          radius_km: 3,
+        })
+        if (!cancelled) {
+          setNearbyDrivers(Array.isArray(list) ? list : [])
+        }
+      } catch (err) {
+        if (!cancelled) setNearbyDrivers([])
+      } finally {
+        if (!cancelled && showSpinner) setLoadingDrivers(false)
+      }
+    }
+
+    fetchMatchingDrivers(true)
+    const interval = setInterval(() => {
+      if (!document.hidden) fetchMatchingDrivers(false)
+    }, 12000)
+
+    return () => {
+      cancelled = true
+      clearInterval(interval)
+    }
+  }, [formData.pickup_lat, formData.pickup_lng, formData.vehicle_type])
 
   // --- Geocoding Logic (Nominatim - Free/No Key) ---
   const geocodeAddress = async (address) => {
@@ -326,7 +377,7 @@ export default function BookRide() {
         console.error("Voice recognition error", event.error)
 
         if (event.error === 'not-allowed') {
-          alert("Microphone access denied. Please allow microphone permissions in your browser settings.");
+          toast.warning("Microphone access denied. Please allow microphone permissions in your browser settings.", 'Voice search');
         } else if (event.error === 'network') {
           // Distinguish between actual offline state and service blocking
           const msg = navigator.onLine
@@ -357,7 +408,7 @@ export default function BookRide() {
 
         // Update Text
         handleInputChange('destination', dest)
-        alert(`Recognized: "${dest}" - Searching location...`)
+        toast.info(`Searching for "${dest}"...`, 'Voice recognized')
 
         // Trigger Search/Geocode
         await handleAddressSearch('destination', dest)
@@ -370,7 +421,7 @@ export default function BookRide() {
       }
 
     } else {
-      alert("Voice Recognition not supported in this browser.")
+      toast.warning("Voice recognition is not supported in this browser.", 'Voice search')
     }
   }
 
@@ -394,7 +445,7 @@ export default function BookRide() {
     e.preventDefault()
 
     if (!estimatedFare || !estimatedFare.fare) {
-      alert('Please select pickup and destination locations first!')
+      toast.warning('Please select pickup and destination locations first.', 'Incomplete trip')
       return
     }
 
@@ -411,8 +462,13 @@ export default function BookRide() {
         vehicle_type: formData.vehicle_type
       }
 
-      const response = await rideService.createRide(rideData)
-      alert('Ride request sent successfully! Waiting for driver acceptance...')
+      await rideService.createRide(rideData)
+      toast.success(
+        nearbyDrivers.length > 0
+          ? `Sent to ${nearbyDrivers.length} nearby ${formData.vehicle_type} voyager${nearbyDrivers.length > 1 ? 's' : ''} within 3 km.`
+          : 'waiting for voyager to connect with you',
+        'Ride request sent'
+      )
       navigate('/rider')
     } catch (error) {
       console.error('Failed to book ride:', error)
@@ -420,7 +476,7 @@ export default function BookRide() {
       const status = error.response?.status
       const msg = error.message
       const errorText = detail ? (typeof detail === 'object' ? JSON.stringify(detail) : detail) : (msg || 'Unknown Error')
-      alert(`⚠️ Failed to book ride.\nStatus: ${status || 'N/A'}\nError: ${errorText}`)
+      toast.error(`${errorText} (HTTP ${status || 'N/A'})`, 'Failed to book ride')
     } finally {
       setLoading(false)
     }
@@ -467,6 +523,10 @@ export default function BookRide() {
                     lng: formData.destination_lng,
                     address: formData.destination_address
                   } : null}
+                  nearbyDrivers={nearbyDrivers}
+                  loadingDrivers={loadingDrivers}
+                  vehicleType={formData.vehicle_type}
+                  radiusKm={3}
                   onRouteCalculated={(info) => {
                     const distanceKm = parseFloat(info.distance);
 
@@ -646,6 +706,26 @@ export default function BookRide() {
                 {/* Schedule Ride */}
 
 
+                {/* Nearby Voyager Availability Banner */}
+                {Boolean(formData.pickup_lat && formData.pickup_lng) && (
+                  <div className={`rounded-xl border px-4 py-3 text-xs font-medium flex items-center justify-between ${
+                    loadingDrivers
+                      ? 'border-zinc-700 bg-zinc-900/70 text-zinc-300'
+                      : nearbyDrivers.length === 0
+                        ? 'border-yellow-500/35 bg-yellow-500/10 text-yellow-200'
+                        : 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
+                  }`}>
+                    <span>
+                      {loadingDrivers
+                        ? `Checking ${formData.vehicle_type} voyagers within 3 km...`
+                        : nearbyDrivers.length === 0
+                          ? 'waiting for voyager to connect with you'
+                          : `${nearbyDrivers.length} ${formData.vehicle_type.toUpperCase()} voyager${nearbyDrivers.length > 1 ? 's' : ''} nearby (within 3 km)`}
+                    </span>
+                    <span className="capitalize opacity-75 ml-2 shrink-0">{formData.vehicle_type}</span>
+                  </div>
+                )}
+
                 <button
                   type="submit"
                   disabled={loading}
@@ -669,7 +749,7 @@ export default function BookRide() {
                     </div>
 
                     <div className="space-y-4">
-                      <div className="flexjustify-between items-center text-sm">
+                      <div className="flex justify-between items-center text-sm">
                         <span className="text-gray-400">Distance</span>
                         <span className="font-semibold">{estimatedFare.distance} km</span>
                       </div>

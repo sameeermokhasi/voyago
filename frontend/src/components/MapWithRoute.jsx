@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from 'react'
-import { MapContainer, TileLayer, Marker, Popup, Polyline, useMap } from 'react-leaflet'
+import { useEffect, useState } from 'react'
+import { MapContainer, TileLayer, Marker, Popup, Polyline, Circle, useMap } from 'react-leaflet'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
-import { Clock, Navigation } from 'lucide-react'
+import { Clock, Navigation, Car, Radio } from 'lucide-react'
 
 // Fix for default marker icons in Leaflet with Vite
 delete L.Icon.Default.prototype._getIconUrl
@@ -31,12 +31,20 @@ const destinationIcon = new L.Icon({
   shadowSize: [41, 41]
 })
 
+const driverCarIcon = new L.DivIcon({
+  className: 'voyago-driver-marker',
+  html: `<div style="width:32px;height:32px;border-radius:9999px;background:#facc15;border:2px solid #09090b;box-shadow:0 4px 14px rgba(250,204,21,0.55);display:flex;align-items:center;justify-content:center;font-size:16px;">🚗</div>`,
+  iconSize: [32, 32],
+  iconAnchor: [16, 16],
+  popupAnchor: [0, -16],
+})
+
 // Component to fit bounds when markers change
 function MapBounds({ pickup, destination }) {
   const map = useMap()
 
   useEffect(() => {
-    if (pickup && destination) {
+    if (pickup && destination && pickup.lat && destination.lat) {
       const bounds = L.latLngBounds([
         [pickup.lat, pickup.lng],
         [destination.lat, destination.lng]
@@ -46,19 +54,28 @@ function MapBounds({ pickup, destination }) {
   }, [pickup, destination, map])
 
   return null
-  return null
 }
 
 // Component to update center when it changes
 function MapUpdater({ center }) {
   const map = useMap()
   useEffect(() => {
-    map.setView(center, map.getZoom())
-  }, [center, map])
+    if (center && Number.isFinite(center[0]) && Number.isFinite(center[1])) {
+      map.setView(center, Math.max(map.getZoom(), 13))
+    }
+  }, [center[0], center[1], map])
   return null
 }
 
-export default function MapWithRoute({ pickup, destination, onRouteCalculated }) {
+export default function MapWithRoute({
+  pickup,
+  destination,
+  onRouteCalculated,
+  nearbyDrivers = [],
+  radiusKm = 3,
+  vehicleType = 'economy',
+  loadingDrivers = false,
+}) {
   const [route, setRoute] = useState([])
   const [routeInfo, setRouteInfo] = useState(null)
 
@@ -119,6 +136,13 @@ export default function MapWithRoute({ pickup, destination, onRouteCalculated })
   const defaultCenter = [20.5937, 78.9629]
   const center = pickup ? [pickup.lat, pickup.lng] : defaultCenter
 
+  const validDrivers = (Array.isArray(nearbyDrivers) ? nearbyDrivers : []).filter((d) => {
+    const lat = parseFloat(d?.driver_profile?.current_lat)
+    const lng = parseFloat(d?.driver_profile?.current_lng)
+    return Number.isFinite(lat) && Number.isFinite(lng) && !(lat === 0 && lng === 0)
+  })
+  const hasPickup = Boolean(pickup && Number.isFinite(Number(pickup.lat)) && Number.isFinite(Number(pickup.lng)) && !(Number(pickup.lat) === 0 && Number(pickup.lng) === 0))
+
   return (
     <div className="relative">
       <MapContainer
@@ -133,7 +157,21 @@ export default function MapWithRoute({ pickup, destination, onRouteCalculated })
         />
         <MapUpdater center={center} />
 
-        {pickup && pickup.lat && (
+        {hasPickup && (
+          <Circle
+            center={[Number(pickup.lat), Number(pickup.lng)]}
+            radius={radiusKm * 1000}
+            pathOptions={{
+              color: '#facc15',
+              fillColor: '#facc15',
+              fillOpacity: 0.08,
+              weight: 1.5,
+              dashArray: '6 6',
+            }}
+          />
+        )}
+
+        {hasPickup && (
           <Marker position={[pickup.lat, pickup.lng]} icon={pickupIcon}>
             <Popup>
               <div className="text-sm">
@@ -143,6 +181,32 @@ export default function MapWithRoute({ pickup, destination, onRouteCalculated })
             </Popup>
           </Marker>
         )}
+
+        {validDrivers.map((driver) => {
+          const dp = driver.driver_profile
+          return (
+            <Marker
+              key={driver.id}
+              position={[parseFloat(dp.current_lat), parseFloat(dp.current_lng)]}
+              icon={driverCarIcon}
+            >
+              <Popup>
+                <div className="text-sm min-w-[160px]">
+                  <p className="font-bold text-gray-900">{driver.name}</p>
+                  <p className="text-xs text-gray-600 capitalize">
+                    {dp.vehicle_type} {dp.vehicle_model ? `• ${dp.vehicle_model}` : ''}
+                  </p>
+                  {dp.vehicle_plate && (
+                    <p className="text-xs font-mono text-gray-700 mt-0.5">{dp.vehicle_plate}</p>
+                  )}
+                  <p className="text-xs text-amber-600 font-semibold mt-1">
+                    ⭐ {Number(dp.rating || 5).toFixed(1)} • Within {radiusKm} km
+                  </p>
+                </div>
+              </Popup>
+            </Marker>
+          )
+        })}
 
         {destination && destination.lat && (
           <Marker position={[destination.lat, destination.lng]} icon={destinationIcon}>
@@ -164,10 +228,37 @@ export default function MapWithRoute({ pickup, destination, onRouteCalculated })
           />
         )}
 
-        {pickup && destination && (
+        {hasPickup && destination && destination.lat && (
           <MapBounds pickup={pickup} destination={destination} />
         )}
       </MapContainer>
+
+      {/* Nearby Matching Drivers Status Overlay */}
+      {hasPickup && (
+        <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-[400] w-[calc(100%-2rem)] max-w-md pointer-events-none">
+          {loadingDrivers ? (
+            <div className="flex items-center justify-center gap-2 rounded-full border border-zinc-700 bg-zinc-950/90 backdrop-blur-md px-4 py-2 text-xs text-zinc-200 shadow-xl">
+              <Radio className="w-3.5 h-3.5 text-yellow-400 animate-pulse" />
+              <span>Scanning {vehicleType} voyagers within {radiusKm} km...</span>
+            </div>
+          ) : validDrivers.length === 0 ? (
+            <div className="flex items-center justify-center gap-2.5 rounded-2xl border border-yellow-400/40 bg-zinc-950/92 backdrop-blur-md px-5 py-2.5 text-sm font-medium text-yellow-200 shadow-[0_8px_30px_rgba(0,0,0,0.65)]">
+              <span className="relative flex h-2.5 w-2.5 shrink-0">
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-yellow-400 opacity-75" />
+                <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-yellow-400" />
+              </span>
+              <span className="truncate">waiting for voyager to connect with you</span>
+            </div>
+          ) : (
+            <div className="inline-flex mx-auto w-full items-center justify-center gap-2 rounded-full border border-emerald-500/40 bg-zinc-950/90 backdrop-blur-md px-4 py-2 text-xs font-semibold text-emerald-300 shadow-xl">
+              <Car className="w-3.5 h-3.5" />
+              <span>
+                {validDrivers.length} {vehicleType.toUpperCase()} voyager{validDrivers.length > 1 ? 's' : ''} online within {radiusKm} km
+              </span>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Route Info Overlay */}
       {routeInfo && (

@@ -1,5 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
+from sqlalchemy import and_
 from typing import List, Optional
 import json
 from datetime import datetime, timedelta
@@ -8,7 +9,13 @@ from app.database import get_db
 from app.models import User, Vacation, Ride, DriverProfile, RideStatus, UserRole, VehicleType
 from app.schemas import RideCreate
 from app.auth import get_current_active_user
-from app.utils import calculate_fare, calculate_distance
+from app.utils import (
+    calculate_fare,
+    calculate_distance,
+    LOCAL_DISPATCH_RADIUS_KM,
+    is_driver_eligible_for_ride,
+    normalize_vehicle_type,
+)
 
 router = APIRouter()
 
@@ -97,7 +104,7 @@ async def schedule_next_ride(db: Session, vacation_id: int) -> Optional[Ride]:
                 new_ride = Ride(
                     rider_id=vacation.user_id,
                     vacation_id=vacation.id,
-                    pickup_address="Home",
+                    pickup_address=f"Home, {origin_city}",
                     pickup_lat=pickup_lat,
                     pickup_lng=pickup_lng,
                     destination_address=f"{flight_details.get('departureCity', 'Airport')} Airport",
@@ -135,7 +142,7 @@ async def schedule_next_ride(db: Session, vacation_id: int) -> Optional[Ride]:
                 new_ride = Ride(
                     rider_id=vacation.user_id,
                     vacation_id=vacation.id,
-                    pickup_address=f"{flight_details.get('arrivalCity', 'Destination')} Airport",
+                    pickup_address=f"{dest_city} Airport",
                     pickup_lat=airport_lat,
                     pickup_lng=airport_lng,
                     destination_address=vacation.hotel_name or "Hotel",
@@ -169,7 +176,7 @@ async def schedule_next_ride(db: Session, vacation_id: int) -> Optional[Ride]:
             new_ride = Ride(
                 rider_id=vacation.user_id,
                 vacation_id=vacation.id,
-                pickup_address=vacation.hotel_name or "Hotel",
+                pickup_address=f"{vacation.hotel_name or 'Hotel'}, {dest_city}",
                 pickup_lat=hotel_lat,
                 pickup_lng=hotel_lng,
                 destination_address=activity.get('location', 'Activity Location'),
@@ -204,7 +211,7 @@ async def schedule_next_ride(db: Session, vacation_id: int) -> Optional[Ride]:
                 new_ride = Ride(
                     rider_id=vacation.user_id,
                     vacation_id=vacation.id,
-                    pickup_address=vacation.hotel_name or "Hotel",
+                    pickup_address=f"{vacation.hotel_name or 'Hotel'}, {dest_city}",
                     pickup_lat=hotel_lat,
                     pickup_lng=hotel_lng,
                     destination_address=f"{dest_city} Airport",
@@ -271,19 +278,45 @@ async def schedule_next_ride(db: Session, vacation_id: int) -> Optional[Ride]:
             db.refresh(new_ride)
             print(f"Scheduled next ride for vacation {vacation_id}: {new_ride.id}")
             
-            # Notify drivers about the new ride
+            # Notify assigned driver, or ONLY eligible drivers in that leg's city/tier
             try:
                 from app.websocket import manager
-                await manager.send_personal_message({
+                payload = {
                     "type": "new_ride_request",
                     "ride_id": new_ride.id,
                     "pickup_address": new_ride.pickup_address,
                     "destination_address": new_ride.destination_address,
                     "distance_km": new_ride.distance_km,
                     "estimated_fare": new_ride.estimated_fare,
-                    "vehicle_type": new_ride.vehicle_type.value if new_ride.vehicle_type else "economy"
-                }, int(new_ride.driver_id))
-                print(f"Sent new ride request notification to driver {new_ride.driver_id}")
+                    "vehicle_type": normalize_vehicle_type(new_ride.vehicle_type) or "economy",
+                }
+                if new_ride.driver_id is not None:
+                    await manager.send_personal_message(payload, int(new_ride.driver_id))
+                    print(f"Sent new ride request notification to assigned driver {new_ride.driver_id}")
+                else:
+                    candidates = (
+                        db.query(User)
+                        .options(joinedload(User.driver_profile))
+                        .join(DriverProfile)
+                        .filter(
+                            and_(
+                                User.role == UserRole.DRIVER,
+                                User.is_active == True,
+                                DriverProfile.is_available == True,
+                            )
+                        )
+                        .all()
+                    )
+                    for driver in candidates:
+                        if is_driver_eligible_for_ride(
+                            driver.driver_profile,
+                            new_ride.vehicle_type,
+                            new_ride.pickup_address,
+                            new_ride.pickup_lat,
+                            new_ride.pickup_lng,
+                            radius_km=LOCAL_DISPATCH_RADIUS_KM,
+                        ):
+                            await manager.send_personal_message(payload, int(driver.id))
             except Exception as e:
                 print(f"Failed to send WebSocket notification: {e}")
                 
