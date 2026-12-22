@@ -75,6 +75,13 @@ def _safe_phone(raw_phone: str) -> str:
         raise HTTPException(status_code=400, detail=str(exc))
 
 
+def _find_user_by_phone(db: Session, normalized_phone: str) -> Optional[User]:
+    """Match +91XXXXXXXXXX as well as legacy 10-digit / 91XXXXXXXXXX rows."""
+    digits = normalized_phone.replace("+91", "")
+    candidates = [normalized_phone, digits, f"91{digits}"]
+    return db.query(User).filter(User.phone.in_(candidates)).first()
+
+
 def _issue_tokens(db: Session, user: User) -> dict:
     access_token = create_access_token({"sub": str(user.id), "role": user.role.value})
     raw_refresh = create_refresh_token()
@@ -149,7 +156,7 @@ def _verify_and_consume_otp(kv, phone: str, entered_otp: str):
 def send_otp(data: SendOTPRequest, request: Request, db: Session = Depends(get_db)):
     """Send a 4-digit OTP to an Indian mobile number for login or registration."""
     phone = _safe_phone(data.phone)
-    existing = db.query(User).filter(User.phone == phone).first()
+    existing = _find_user_by_phone(db, phone)
 
     if data.purpose == "login":
         if not existing:
@@ -207,7 +214,7 @@ def send_otp(data: SendOTPRequest, request: Request, db: Session = Depends(get_d
 def verify_otp_login(verify_data: OTPVerify, db: Session = Depends(get_db)):
     """Verify 4-digit OTP and sign in existing Rider, Driver, or Admin."""
     phone = _safe_phone(verify_data.phone)
-    user = db.query(User).filter(User.phone == phone).first()
+    user = _find_user_by_phone(db, phone)
     if not user:
         raise HTTPException(status_code=404, detail="No account found with this phone number")
     if not user.is_active:
@@ -215,8 +222,9 @@ def verify_otp_login(verify_data: OTPVerify, db: Session = Depends(get_db)):
 
     _verify_and_consume_otp(get_kv(), phone, verify_data.otp)
 
-    if not user.is_verified:
+    if not user.is_verified or user.phone != phone:
         user.is_verified = True
+        user.phone = phone
         db.commit()
         db.refresh(user)
 
@@ -227,7 +235,7 @@ def verify_otp_login(verify_data: OTPVerify, db: Session = Depends(get_db)):
 def register_rider(rider_data: RiderRegisterRequest, db: Session = Depends(get_db)):
     """Complete Rider signup with full name, age, phone number & verified 4-digit OTP."""
     phone = _safe_phone(rider_data.phone)
-    if db.query(User).filter(User.phone == phone).first():
+    if _find_user_by_phone(db, phone):
         raise HTTPException(status_code=400, detail="Phone number already registered")
 
     _verify_and_consume_otp(get_kv(), phone, rider_data.otp)
@@ -259,7 +267,7 @@ def register_driver(driver_data: DriverRegisterRequest, db: Session = Depends(ge
     license_num = driver_data.license_number.strip().upper()
     plate_num = driver_data.vehicle_plate.strip().upper()
 
-    if db.query(User).filter(User.phone == phone).first():
+    if _find_user_by_phone(db, phone):
         raise HTTPException(status_code=400, detail="Phone number already registered")
     if db.query(DriverProfile).filter(DriverProfile.license_number == license_num).first():
         raise HTTPException(status_code=400, detail="License number already registered")
