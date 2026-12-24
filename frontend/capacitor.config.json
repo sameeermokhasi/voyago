@@ -5,7 +5,13 @@
   "server": {
     "androidScheme": "https",
     "hostname": "app.voyago.in",
-    "allowNavigation": ["api.voyago.in", "*.openstreetmap.org", "*.open-meteo.com"]
+    "allowNavigation": [
+      "voyagoweb.onrender.com",
+      "*.openstreetmap.org",
+      "*.open-meteo.com",
+      "checkout.razorpay.com",
+      "api.razorpay.com"
+    ]
   },
   "plugins": {
     "PushNotifications": {
