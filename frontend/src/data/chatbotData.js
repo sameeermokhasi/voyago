@@ -70,7 +70,7 @@ export const chatbotData = {
     "privacy": "We adhere to strict data privacy laws. Read our Privacy Policy in the 'About' section.",
 
     // 5. Vacations & Travel
-    "vacation": "We offer curated vacation packages! Check the 'Vacations' tab.",
+    "vacation": "Plan custom multi-day trips with VOYO AI and schedule leg-by-leg rides in the 'Vacations' tab.",
     "holiday": "Plan your holidays with Voyago. We provide cabs for multi-day trips.",
     "package": "Our packages include travel, stay (optional), and sightseeing.",
     "sightseeing": "You can book a cab for a full day of sightseeing within the city.",

@@ -56,7 +56,6 @@ export default function EditVacationChecklistModal({ vacation, onClose, onSucces
                 ride_included: vacation.ride_included,
                 hotel_name: vacation.hotel_name || "",
                 hotel_address: vacation.hotel_address || "",
-                is_fixed_package: vacation.is_fixed_package,
                 total_price: vacation.total_price, // might strictly not be needed if schema allows defaults
                 // Updated fields
                 activities: JSON.stringify(activities),

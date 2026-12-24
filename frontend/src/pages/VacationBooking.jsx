@@ -136,13 +136,6 @@ export default function VacationBooking() {
               <Compass className="w-4 h-4 mr-2" />
               Manual Custom Schedule Planner
             </button>
-            <button
-              onClick={() => navigate('/rider/fixed-packages')}
-              className="bg-white/5 hover:bg-white/15 text-purple-200 hover:text-white font-semibold py-3 px-6 rounded-xl transition-all border border-purple-400/30 flex items-center"
-            >
-              <Award className="w-4 h-4 mr-2 text-yellow-400" />
-              View Curated Fixed Packages
-            </button>
           </div>
 
           {/* Compact Loyalty Status Card */}
@@ -258,8 +251,8 @@ export default function VacationBooking() {
                         {new Date(vacation.start_date).toLocaleDateString()} - {new Date(vacation.end_date).toLocaleDateString()}
                       </div>
 
-                      {/* Interactive Checklist - Only for Custom Plans */}
-                      {schedule && !vacation.is_fixed_package && (
+                      {/* Interactive Checklist */}
+                      {schedule && (
                         <div className="mt-4 border border-dark-700 rounded-lg overflow-hidden bg-dark-900/50">
                           <div className="bg-dark-900 px-4 py-2 border-b border-dark-700 font-semibold text-sm flex items-center justify-between text-white">
                             <div className="flex items-center">
@@ -377,7 +370,7 @@ export default function VacationBooking() {
 
                       {/* Action Buttons */}
                       <div className="flex space-x-2">
-                        {vacation.status === 'confirmed' && !isCompleted && !vacation.is_fixed_package && !vacation.has_active_ride && (
+                        {vacation.status === 'confirmed' && !isCompleted && !vacation.has_active_ride && (
                           <button
                             onClick={() => handleStartNextRide(vacation.id)}
                             className="btn-primary flex items-center px-4 py-2 text-sm shadow-lg shadow-purple-900/20"

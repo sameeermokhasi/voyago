@@ -27,7 +27,6 @@ import VacationBooking from './pages/VacationBooking'
 import BookRide from './pages/BookRide'
 import DriverVacationManagement from './pages/DriverVacationManagement'
 import VacationSchedulePlanner from './components/VacationSchedulePlanner'
-import FixedPackages from './pages/FixedPackages'
 import Wallet from './pages/Wallet'
 import Profile from './pages/Profile'
 import RideHistory from './pages/RideHistory'
@@ -170,7 +169,6 @@ function App() {
               <Route path="book" element={<BookRide />} />
               <Route path="vacation-booking" element={<VacationBooking />} />
               <Route path="vacation-planner" element={<VacationSchedulePlanner />} />
-              <Route path="fixed-packages" element={<FixedPackages />} />
               <Route path="wallet" element={<Wallet />} />
               <Route path="profile" element={<Profile />} />
               <Route path="history" element={<RideHistory />} />

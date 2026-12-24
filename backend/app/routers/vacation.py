@@ -126,29 +126,22 @@ async def create_vacation(
     # Calculate number of days
     days = (vacation_data.end_date - vacation_data.start_date).days
     
-    # Calculate total price
-    if vacation_data.is_fixed_package and vacation_data.total_price:
-        total_price = vacation_data.total_price
-    else:
-        total_price = calculate_vacation_price(
-            days,
-            vacation_data.passengers,
-            vacation_data.vehicle_type.value,
-            vacation_data.ride_included,
-            vacation_data.hotel_included,
-            vacation_data.is_fixed_package,
-            vacation_data.flight_details,
-            vacation_data.activities
-        )
-    
+    # Fixed packages feature removed — always calculate leg-by-leg vacation pricing
+    total_price = calculate_vacation_price(
+        days,
+        vacation_data.passengers,
+        vacation_data.vehicle_type.value,
+        vacation_data.ride_included,
+        vacation_data.hotel_included,
+        False,
+        vacation_data.flight_details,
+        vacation_data.activities
+    )
+
     # Generate booking reference
     booking_ref = generate_booking_reference()
-    
-    # Create vacation record
-    initial_status = "pending"
-    if not vacation_data.is_fixed_package:
-        initial_status = "confirmed"
-        
+
+    # Create vacation record (fixed packages removed; always leg-by-leg confirmed trip)
     new_vacation = Vacation(
         user_id=current_user.id,
         destination=vacation_data.destination,
@@ -160,11 +153,11 @@ async def create_vacation(
         passengers=vacation_data.passengers,
         ride_included=vacation_data.ride_included,
         hotel_included=vacation_data.hotel_included,
-        is_fixed_package=vacation_data.is_fixed_package,
+        is_fixed_package=False,
         total_price=total_price,
         booking_reference=booking_ref,
-        status=initial_status,
-        # New fields for automated schedule-based trip planner
+        status="confirmed",
+        # Fields for automated schedule-based trip planner
         schedule=vacation_data.schedule,
         flight_details=vacation_data.flight_details,
         activities=vacation_data.activities,
@@ -206,72 +199,15 @@ async def create_vacation(
         # Don't fail the booking if loyalty points can't be updated
         pass
     
-    # Send WebSocket notification strictly to online drivers in the destination city & vehicle tier
-    # ONLY for fixed packages (custom packages are dispatched leg-by-leg)
-    if vacation_data.is_fixed_package:
-        try:
-            from app.websocket import manager
-            from app.models import DriverProfile
+    # Automatically schedule the first ride immediately (leg-by-leg custom vacation flow)
+    try:
+        print(f"Auto-scheduling first ride for vacation {new_vacation.id}...")
+        from app.routers.vacation_scheduler import schedule_next_ride
+        await schedule_next_ride(db, new_vacation.id)
+        print(f"Successfully auto-scheduled first ride for vacation {new_vacation.id}")
+    except Exception as e:
+        print(f"Failed to auto-schedule first ride: {e}")
 
-            drivers = (
-                db.query(User)
-                .options(joinedload(User.driver_profile))
-                .join(DriverProfile)
-                .filter(
-                    and_(
-                        User.role == UserRole.DRIVER,
-                        User.is_active == True,
-                        DriverProfile.is_available == True,
-                    )
-                )
-                .all()
-            )
-
-            eligible_drivers = [
-                d for d in drivers
-                if is_driver_eligible_for_vacation(d.driver_profile, new_vacation)
-            ]
-
-            print(
-                f"Vacation {new_vacation.id} ({new_vacation.destination}, "
-                f"tier={normalize_vehicle_type(new_vacation.vehicle_type)}): "
-                f"notifying {len(eligible_drivers)} eligible drivers"
-            )
-
-            for driver in eligible_drivers:
-                try:
-                    await manager.send_personal_message({
-                        "type": "new_vacation_request",
-                        "vacation_id": new_vacation.id,
-                        "destination": new_vacation.destination,
-                        "hotel_name": new_vacation.hotel_name,
-                        "start_date": new_vacation.start_date.isoformat(),
-                        "end_date": new_vacation.end_date.isoformat(),
-                        "total_price": float(new_vacation.total_price),
-                        "passengers": new_vacation.passengers,
-                        "vehicle_type": normalize_vehicle_type(new_vacation.vehicle_type),
-                    }, int(driver.id))
-                except Exception as e:
-                    print(f"Failed to send WebSocket message to driver {driver.id}: {e}")
-        except Exception as e:
-            print(f"Failed to send WebSocket notifications: {e}")
-            
-    # For custom/automated packages, automatically schedule the first ride immediately
-    # This specifically addresses the requirement: "the rider must get the button of START NEXT LEG not at the beginiinng itself"
-    # By starting the first leg now, the rider will be in "Loop 1" (Ride 1), and "START NEXT LEG" will appear after this ride is done.
-    if not vacation_data.is_fixed_package:
-        try:
-            print(f"Auto-scheduling first ride for custom vacation {new_vacation.id}...")
-            # Import here to avoid circular dependency issues at top level if any
-            from app.routers.vacation_scheduler import schedule_next_ride
-            await schedule_next_ride(db, new_vacation.id)
-            print(f"Successfully auto-scheduled first ride for vacation {new_vacation.id}")
-        except Exception as e:
-            print(f"Failed to auto-schedule first ride: {e}")
-            # We don't fail the booking, but log the error. 
-            # The user might need to click "Start Next Leg" manually if this fails, 
-            # or we could rely on the "Start Next Leg" button being available since status is confirmed.
-            
     return new_vacation
 
 @router.get("/", response_model=List[VacationResponse])

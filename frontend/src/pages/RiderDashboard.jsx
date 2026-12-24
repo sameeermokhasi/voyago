@@ -434,7 +434,7 @@ export default function RiderDashboard() {
               </p>
 
               {/* Start Next Leg Button */}
-              {activeVacation.status === 'confirmed' && !activeVacation.has_active_ride && !activeVacation.is_fixed_package && (
+              {activeVacation.status === 'confirmed' && !activeVacation.has_active_ride && (
                 <button
                   onClick={() => handleStartNextRide(activeVacation.id)}
                   className="btn-primary w-full md:w-auto flex items-center justify-center px-6 py-3 text-lg shadow-lg animate-pulse"
