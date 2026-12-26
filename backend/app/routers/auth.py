@@ -39,6 +39,7 @@ from app.schemas import (
     SendOTPRequest,
     SendOTPResponse,
     Token,
+    UserResponse,
     WSTicketResponse,
 )
 from app.services.sms_service import send_sms_otp
@@ -76,21 +77,26 @@ def _safe_phone(raw_phone: str) -> str:
 
 
 def _find_user_by_phone(db: Session, normalized_phone: str) -> Optional[User]:
-    """Match +91XXXXXXXXXX as well as legacy 10-digit / 91XXXXXXXXXX rows."""
+    """Match exact +91XXXXXXXXXX first, then legacy 10-digit / 91XXXXXXXXXX rows."""
+    exact = db.query(User).filter(User.phone == normalized_phone).first()
+    if exact:
+        return exact
     digits = normalized_phone.replace("+91", "")
-    candidates = [normalized_phone, digits, f"91{digits}"]
-    return db.query(User).filter(User.phone.in_(candidates)).first()
+    return db.query(User).filter(User.phone.in_([digits, f"91{digits}"])).first()
 
 
 def _issue_tokens(db: Session, user: User) -> dict:
-    access_token = create_access_token({"sub": str(user.id), "role": user.role.value})
+    role_val = user.role.value if hasattr(user.role, "value") else str(user.role)
+    access_token = create_access_token({"sub": str(user.id), "role": role_val})
     raw_refresh = create_refresh_token()
     store_refresh_token(db, user.id, raw_refresh)
+    # Validate serialization early inside try/except so errors keep CORS headers
+    user_out = UserResponse.model_validate(user)
     return {
         "access_token": access_token,
         "refresh_token": raw_refresh,
         "token_type": "bearer",
-        "user": user,
+        "user": user_out,
     }
 
 
@@ -220,15 +226,32 @@ def verify_otp_login(verify_data: OTPVerify, db: Session = Depends(get_db)):
     if not user.is_active:
         raise HTTPException(status_code=403, detail="Account disabled")
 
-    _verify_and_consume_otp(get_kv(), phone, verify_data.otp)
+    kv = get_kv()
+    _verify_and_consume_otp(kv, phone, verify_data.otp)
 
-    if not user.is_verified or user.phone != phone:
-        user.is_verified = True
-        user.phone = phone
-        db.commit()
-        db.refresh(user)
-
-    return _issue_tokens(db, user)
+    try:
+        needs_update = False
+        if not user.is_verified:
+            user.is_verified = True
+            needs_update = True
+        if user.phone != phone:
+            conflict = db.query(User).filter(User.phone == phone, User.id != user.id).first()
+            if not conflict:
+                user.phone = phone
+                needs_update = True
+        if needs_update:
+            db.commit()
+            db.refresh(user)
+        return _issue_tokens(db, user)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        db.rollback()
+        print(f"--- VERIFY_OTP ERROR: {type(exc).__name__}: {exc} ---", flush=True)
+        raise HTTPException(
+            status_code=500,
+            detail=f"Login failed during token setup ({type(exc).__name__}). Please try again.",
+        )
 
 
 @router.post("/register", response_model=Token, status_code=status.HTTP_201_CREATED)

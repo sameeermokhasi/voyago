@@ -65,29 +65,32 @@ class DriverProfileUpdate(BaseModel):
 class DriverProfileResponse(BaseModel):
     id: int
     user_id: int
-    license_number: str
-    kyc_status: KYCStatus = KYCStatus.PENDING
-    vehicle_type: VehicleType
-    vehicle_model: Optional[str]
-    vehicle_plate: Optional[str]
-    vehicle_color: Optional[str]
-    city: Optional[str]
-    rating: float
-    total_rides: int
-    is_available: bool
-    current_lat: Optional[float]
-    current_lng: Optional[float]
+    license_number: Optional[str] = None
+    kyc_status: Optional[KYCStatus] = KYCStatus.PENDING
+    vehicle_type: Optional[VehicleType] = VehicleType.ECONOMY
+    vehicle_model: Optional[str] = None
+    vehicle_plate: Optional[str] = None
+    vehicle_color: Optional[str] = None
+    city: Optional[str] = None
+    rating: Optional[float] = 5.0
+    total_rides: Optional[int] = 0
+    is_available: Optional[bool] = False
+    current_lat: Optional[float] = None
+    current_lng: Optional[float] = None
 
     class Config:
         from_attributes = True
 
-class UserResponse(UserBase):
+class UserResponse(BaseModel):
     id: int
+    name: str
+    phone: Optional[str] = None
+    age: Optional[int] = None
     role: UserRole
-    is_active: bool
-    is_verified: bool
+    is_active: Optional[bool] = True
+    is_verified: Optional[bool] = False
     profile_picture: Optional[str] = None
-    wallet_balance: float = 0.0
+    wallet_balance: Optional[float] = 0.0
     address: Optional[str] = None
     created_at: Optional[datetime] = None
     driver_profile: Optional[DriverProfileResponse] = None
